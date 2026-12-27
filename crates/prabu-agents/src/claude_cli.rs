@@ -126,7 +126,7 @@ fn is_resume_not_found_text(s: &str) -> bool {
         || low.contains("unknown session")
 }
 
-fn extract_tool_result_text(content: Option<&Value>) -> String {
+pub fn extract_tool_result_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(arr)) => {

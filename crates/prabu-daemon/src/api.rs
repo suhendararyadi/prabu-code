@@ -1,4 +1,5 @@
 use crate::auth::agent_may_call;
+use crate::claude_terminal;
 use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
@@ -1355,6 +1356,7 @@ async fn delete_session(
             let _ = state.pty.kill(&pid);
         }
     }
+    claude_terminal::forget(&state, &id).await;
     match state.db.delete_session(id).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -2098,14 +2100,24 @@ async fn spawn_pty(
         state.data_dir.clone()
     };
 
-    let env = state
+    let mut env = state
         .child_env(body.session_id.as_deref(), terminal_secret_keys(trimmed_cmd))
         .await;
+    let followed_session = body
+        .session_id
+        .clone()
+        .filter(|_| agent_tui_run.is_some() && trimmed_cmd == "claude");
+    if let Some(sid) = &followed_session {
+        env.extend(orchestrator::claude_terminal_env(&state, sid).await);
+    }
     match state
         .pty
         .spawn(id, &cmd, &args, &cwd, &env, body.rows, body.cols)
     {
         Ok(info) => {
+            if let Some(sid) = followed_session {
+                claude_terminal::follow(state.clone(), sid, info.id.clone());
+            }
             if let Some(sid) = body.session_id.filter(|s| !s.trim().is_empty()) {
                 if agent_tui_run.is_some() {
                     state.runs.register_tui(&sid, &info.id);

@@ -41,16 +41,17 @@ pub fn build_native_glibc_claude_launch(
     let prefix_str = prefix_dir.to_string_lossy();
     let exec_expr = match resume_session_id.and_then(sanitize_session_id) {
         Some(sid) if cmd == "claude" => resume_or_fresh(
-            &format!("\"$TARGET_BIN\" --resume \"{sid}\""),
-            "\"$TARGET_BIN\"",
+            &format!("\"$TARGET_BIN\" --resume \"{sid}\" \"$@\""),
+            "\"$TARGET_BIN\" \"$@\"",
         ),
-        _ => "exec \"$TARGET_BIN\"".to_string(),
+        _ => "exec \"$TARGET_BIN\" \"$@\"".to_string(),
     };
     let script = format!(
         "PREFIX_DIR=\"${{PREFIX:-{prefix_str}}}\"; \
          HOME_DIR=\"${{HOME:-$PREFIX_DIR/home}}\"; \
          export PATH=\"$PREFIX_DIR/bin:$HOME_DIR/.local/bin:$PATH\"; \
          if [ \"{cmd}\" = \"claude\" ]; then \
+           if [ -n \"$PRABU_CLAUDE_SETTINGS\" ]; then set -- --settings \"$PRABU_CLAUDE_SETTINGS\"; fi; \
            if [ -x \"$PREFIX_DIR/bin/claude\" ]; then \
              TARGET_BIN=\"$PREFIX_DIR/bin/claude\"; \
              {exec_expr}; \
@@ -374,7 +375,7 @@ mod tests {
         let (_, resumed_args) =
             build_native_glibc_claude_launch(prefix, "claude", Some("sess_abc-123"));
         assert!(resumed_args[1].contains("--resume \"sess_abc-123\""));
-        assert!(resumed_args[1].contains("exec \"$TARGET_BIN\"; }"));
+        assert!(resumed_args[1].contains("exec \"$TARGET_BIN\" \"$@\"; }"));
 
         let cfg = BridgeConfig {
             id: "b-native".into(),

@@ -1,3 +1,4 @@
+use crate::claude_terminal;
 use crate::handoff::{
     context_packet, digest_session, files_modified_since, is_brief, original_request, shorten_strings,
     truncate_text, written_files,
@@ -119,6 +120,7 @@ pub async fn read_session_for_agent(
     messages_only: bool,
     max_tool_chars: usize,
 ) -> Result<Vec<CanonicalEvent>> {
+    sync_claude_terminal(state, session_id).await;
     let mut events = if messages_only {
         state.db.list_messages(session_id.to_string(), limit).await?
     } else {
@@ -132,6 +134,20 @@ pub async fn read_session_for_agent(
         }
     }
     Ok(events)
+}
+
+/// A terminal that cannot be followed is still worth opening.
+pub async fn claude_terminal_env(state: &AppState, session_id: &str) -> Vec<(String, String)> {
+    claude_terminal::prepare(state, session_id).await.unwrap_or_else(|e| {
+        tracing::warn!("cannot follow the Claude terminal of {session_id}: {e:#}");
+        Vec::new()
+    })
+}
+
+async fn sync_claude_terminal(state: &AppState, session_id: &str) {
+    if let Err(e) = claude_terminal::sync(state, session_id).await {
+        tracing::warn!("could not read the Claude terminal of {session_id}: {e:#}");
+    }
 }
 
 pub async fn append_and_emit(
@@ -222,6 +238,10 @@ pub async fn start_turn(
         .get_project(session.project_id.clone())
         .await?
         .ok_or_else(|| anyhow!("project {} not found", session.project_id))?;
+
+    // What was said in the terminal comes before this message.
+    let closed_terminal = state.close_agent_tuis(&session_id) > 0;
+    sync_claude_terminal(&state, &session_id).await;
 
     if record_user_msg && !prompt.trim().is_empty() {
         append_and_emit(
@@ -499,7 +519,7 @@ pub async fn start_turn(
     tokio::spawn(async move {
         // Wait for the previous agent process to exit before resuming its conversation.
         let _run = state_done.runs.lock_for(&sid_done).lock_owned().await;
-        if state_done.close_agent_tuis(&sid_done) > 0 {
+        if state_done.close_agent_tuis(&sid_done) > 0 || closed_terminal {
             let _ = ev_tx.send(AgentStreamEvent::Notice {
                 level: "info".into(),
                 text: "Closed the agent terminal because this chat is now driving the session."
@@ -1061,7 +1081,11 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
     } else {
         KNOWN_SECRET_KEYS
     };
-    let env = state.child_env(Some(&session.id), secret_keys).await;
+    let mut env = state.child_env(Some(&session.id), secret_keys).await;
+    let is_claude = session.agent_kind == AgentKind::ClaudeBridge;
+    if is_claude {
+        env.extend(claude_terminal_env(state, &session.id).await);
+    }
     let wt_path = Path::new(&worktree.path);
     let bin = if raw_bin == "sh" {
         default_shell(&state.prefix_dir)
@@ -1076,6 +1100,9 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
         .spawn(pty_id.clone(), &bin, &args, wt_path, &env, 32, 100)?;
     if is_agent_tui {
         state.runs.register_tui(&session.id, &pty_id);
+    }
+    if is_claude {
+        claude_terminal::follow(state.clone(), session.id.clone(), pty_id.clone());
     }
     state
         .db
@@ -1405,6 +1432,7 @@ async fn collect_context(
     source: &Session,
     worktree: &Worktree,
 ) -> Result<SessionContext> {
+    sync_claude_terminal(state, &source.id).await;
     let messages = state.db.list_user_messages(source.id.clone()).await?;
     let recent_events = state.db.list_events(source.id.clone(), 400).await?;
     let request = original_request(&messages);

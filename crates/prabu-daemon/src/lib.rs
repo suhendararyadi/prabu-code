@@ -1,5 +1,6 @@
 pub mod api;
 pub mod auth;
+pub mod claude_terminal;
 pub mod github;
 pub mod handoff;
 pub mod orchestrator;
@@ -671,16 +672,26 @@ for line in sys.stdin:
         let script = r#"#!/bin/sh
 if [ "$1" != "-p" ]; then
   echo $$ >> "$PREFIX/tui.pids"
+  # The terminal starts one conversation, then moves to another as /clear does.
+  dir="$HOME/.claude/projects/one"; mkdir -p "$dir"
+  say() { echo "{\"type\":\"user\",\"entrypoint\":\"$3\",\"message\":{\"content\":\"$2\"}}" >> "$dir/$1.jsonl"; }
+  start() { echo "{\"session_id\":\"$1\",\"transcript_path\":\"$dir/$1.jsonl\",\"source\":\"$2\"}" >> "$PRABU_CLAUDE_STARTS"; }
+  start claude-sid-1 resume
+  say claude-sid-1 "typed in terminal" cli
+  start claude-sid-2 clear
+  say claude-sid-2 "typed after clear" cli
   exec sleep 30
 fi
 prompt="$(cat)"
 echo '{"type":"system","subtype":"init","session_id":"claude-sid-1","model":"claude-opus-5-6"}'
 echo $$ >> "$PREFIX/chat.pids"
 [ "$prompt" = "quick" ] || exec sleep 30
+while [ $# -gt 0 ]; do [ "$1" = "--resume" ] && echo "$2" > "$HOME/resumed"; shift; done
 echo '{"type":"result","subtype":"success","session_id":"claude-sid-1","is_error":false}'
 "#;
         std::fs::write(&mock_claude, script).unwrap();
         std::fs::set_permissions(&mock_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = prefix.join("home");
         let chat_pids = prefix.join("chat.pids");
         let tui_pids = prefix.join("tui.pids");
 
@@ -765,8 +776,17 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-1","is_error
         assert!(state.cancel_session(&sid));
         eventually("chat to stop", || state.active_turn_count() == 0).await;
         assert_eq!(alive(&pids(&chat_pids)), 0);
+        let transcripts = home.join(".claude/projects/one");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::write(
+            transcripts.join("claude-sid-1.jsonl"),
+            r#"{"type":"user","entrypoint":"cli","message":{"content":"already imported"}}
+"#,
+        )
+        .unwrap();
         orchestrator::attach_session_tui(&state, &sid).await.unwrap();
         eventually("terminal process", || alive(&pids(&tui_pids)) == 1).await;
+        eventually("terminal messages", || transcripts.join("claude-sid-2.jsonl").exists()).await;
 
         // A new chat message closes the terminal before it resumes, and nothing restarts it.
         orchestrator::start_turn(state.clone(), sid.clone(), "quick".into(), true)
@@ -777,6 +797,24 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-1","is_error
         assert_eq!(pids(&tui_pids).len(), 1);
         assert_eq!(alive(&pids(&tui_pids)), 0);
         assert_eq!(state.pty.active_count(), 0);
+
+        // What was typed in the terminal is part of the session, before the new message.
+        let messages: Vec<String> = db
+            .list_user_messages(sid.clone())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                prabu_core::CanonicalEventKind::UserMessage { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            ["slow 1", "slow 2", "slow 3", "typed in terminal", "typed after clear", "quick"]
+        );
+        // Chat continued the conversation the terminal had moved to.
+        assert_eq!(std::fs::read_to_string(home.join("resumed")).unwrap().trim(), "claude-sid-2");
     }
 
     #[tokio::test]
