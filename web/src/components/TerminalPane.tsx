@@ -26,6 +26,7 @@ interface TerminalPaneProps {
   nativeAgyInstalled: boolean;
   nativeCodexInstalled: boolean;
   attaching?: boolean;
+  attachError?: string | null;
   onResumeSessionTui?: () => void;
   onOpenClaudeSettings?: () => void;
   onOpenEnginesSettings?: () => void;
@@ -87,6 +88,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   nativeAgyInstalled,
   nativeCodexInstalled,
   attaching,
+  attachError,
   onResumeSessionTui,
   onOpenClaudeSettings,
   onOpenEnginesSettings,
@@ -105,6 +107,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const [ctrlActive, setCtrlActive] = useState(false);
   const [altActive, setAltActive] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [stopped, setStopped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [reconnectTick, setReconnectTick] = useState(0);
@@ -197,6 +200,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   }, [fontSize]);
 
   useEffect(() => {
+    setStopped(false);
     if (!containerRef.current || !activePtyId) return;
 
     const term = new Terminal({
@@ -235,7 +239,13 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         try {
           const parsed = JSON.parse(ev.data);
           if (parsed.type === "exit") {
-            term.writeln(`\r\n[process exited with code ${parsed.code ?? "?"}]`);
+            // Without an exit code the process was closed from outside, e.g. by a chat message.
+            term.writeln(
+              parsed.code == null
+                ? "\r\n[terminal closed]"
+                : `\r\n[process exited with code ${parsed.code}]`
+            );
+            setStopped(parsed.code == null);
             setConnected(false);
             return;
           }
@@ -387,6 +397,15 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     </BottomSheet>
   );
 
+  const chatWorking = session?.status === "working" || session?.status === "blocked";
+  const notice =
+    attachError ||
+    (stopped && chatWorking
+      ? "Chat is now running this agent, so its terminal was closed. The conversation continues in chat."
+      : stopped
+        ? "This terminal was closed. The conversation is saved."
+        : null);
+
   if (!activePtyId) {
     if (attaching) {
       return (
@@ -400,7 +419,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       <div className="pane-empty">
         <TerminalSquare size={26} className="muted-icon" />
         <h3>Terminal</h3>
-        <p>Launch a shell or native CLI in your workspace.</p>
+        <p>{attachError || "Launch a shell or native CLI in your workspace."}</p>
         <div className="term-empty-actions">
           {onResumeSessionTui && session && (
             <button className="btn-primary" onClick={onResumeSessionTui} disabled={busy}>
@@ -469,6 +488,16 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           </button>
         </div>
       </div>
+      {notice && !attaching && (
+        <div className="term-notice" role="status">
+          <span>{notice}</span>
+          {onResumeSessionTui && session && !chatWorking && (
+            <button type="button" className="btn-sm btn-secondary" onClick={onResumeSessionTui}>
+              Reopen
+            </button>
+          )}
+        </div>
+      )}
       <div className="terminal-surface" ref={containerRef} />
       <div className="modifier-bar" role="toolbar" aria-label="Terminal keys">
         <button type="button" className="mod-key" onClick={() => sendData("\x1b")}>Esc</button>

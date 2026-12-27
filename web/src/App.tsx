@@ -196,6 +196,7 @@ export const App: React.FC = () => {
     nonce: number;
   } | null>(null);
   const [attachingTui, setAttachingTui] = useState(false);
+  const [tuiError, setTuiError] = useState<{ sessionId: string; message: string } | null>(null);
   const [showSidebar, setShowSidebar] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 960 : true
   );
@@ -984,13 +985,16 @@ export const App: React.FC = () => {
       const sess = targetSession ?? activeSession;
       if (!sess) return;
       setAttachingTui(true);
+      setTuiError(null);
       try {
         const res = await api.attachSessionTui(sess.id);
         setSessions((prev) =>
           prev.map((s) => (s.id === sess.id ? { ...s, pty_id: res.id } : s))
         );
       } catch (e: unknown) {
-        notify(e instanceof Error ? e.message : "Failed to attach session terminal");
+        const message = e instanceof Error ? e.message : "Failed to attach session terminal";
+        setTuiError({ sessionId: sess.id, message });
+        notify(message);
       } finally {
         setAttachingTui(false);
       }
@@ -1820,6 +1824,9 @@ export const App: React.FC = () => {
                       nativeAgyInstalled={nativeAgyInstalled}
                       nativeCodexInstalled={nativeCodexInstalled}
                       attaching={attachingTui}
+                      attachError={
+                        tuiError && tuiError.sessionId === activeSession?.id ? tuiError.message : null
+                      }
                       onResumeSessionTui={() => {
                         void handleOpenTerminal();
                       }}

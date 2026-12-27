@@ -238,6 +238,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_tokens_open_only_the_agent_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        git::init_repo(&repo).unwrap();
+        for (key, value) in [("user.email", "test@prabu.dev"), ("user.name", "Prabu Test")] {
+            Command::new("git")
+                .args(["config", key, value])
+                .current_dir(&repo)
+                .status()
+                .unwrap();
+        }
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        git::stage_and_commit(&repo, "init", None).unwrap();
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let host = "a".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(host.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            tmp.path().join("prefix"),
+            tmp.path().join("web"),
+            *b"com.prb.cc",
+            url.clone(),
+            None,
+            3,
+        );
+        db.insert_project(Project {
+            id: "proj".into(),
+            name: "Demo".into(),
+            root_path: repo.to_string_lossy().to_string(),
+            is_git: true,
+            default_branch: "main".into(),
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        db.insert_worktree(Worktree {
+            id: "wt".into(),
+            project_id: "proj".into(),
+            name: "main".into(),
+            path: repo.to_string_lossy().to_string(),
+            branch: "main".into(),
+            is_main: true,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        for (id, auto_approve) in [("asks", false), ("auto", true)] {
+            db.insert_session(Session {
+                id: id.into(),
+                project_id: "proj".into(),
+                worktree_id: "wt".into(),
+                parent_session_id: None,
+                handoff_from_session_id: None,
+                title: id.into(),
+                agent_kind: AgentKind::DirectLlm,
+                provider: "mock".into(),
+                model: "mock-v1".into(),
+                command: None,
+                status: SessionStatus::Idle,
+                unread: false,
+                auto_approve,
+                pty_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        }
+
+        let asks = state.auth.agent_token("asks");
+        let auto = state.auth.agent_token("auto");
+        assert_eq!(asks, state.auth.agent_token("asks"));
+        assert_ne!(asks, auto);
+        assert_ne!(asks, host);
+
+        let env = state.child_env(Some("asks")).await;
+        assert!(env.iter().any(|(k, v)| k == "PRABU_TOKEN" && *v == asks));
+        assert!(env.iter().all(|(_, v)| !v.contains(&host)));
+
+        let app = build_router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let http = reqwest::Client::new();
+        let call = |method: &str, path: &str, token: &str, body: serde_json::Value| {
+            let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+            let req = http.request(method, format!("{url}{path}")).bearer_auth(token).json(&body);
+            async move { req.send().await.unwrap() }
+        };
+
+        for (method, path, body) in [
+            ("GET", "/api/sessions?project_id=proj", json!({})),
+            ("GET", "/api/sessions/auto", json!({})),
+            ("GET", "/api/sessions/auto/events", json!({})),
+            ("GET", "/api/projects/proj/board/PLAN.md", json!({})),
+            ("PUT", "/api/projects/proj/board/PLAN.md", json!({ "content": "# Plan" })),
+            ("GET", "/api/worktrees/wt/diff", json!({})),
+        ] {
+            let res = call(method, path, &asks, body).await;
+            assert_eq!(res.status(), 200, "{method} {path}");
+        }
+
+        for (method, path) in [
+            ("GET", "/api/projects"),
+            ("GET", "/api/secrets"),
+            ("POST", "/api/approvals/x/resolve"),
+            ("POST", "/api/pty"),
+            ("GET", "/ws/pty/x"),
+            ("GET", "/ws/events"),
+            ("POST", "/api/sessions/asks/config"),
+            ("POST", "/api/sessions/asks/turns"),
+            ("DELETE", "/api/sessions/auto"),
+            ("DELETE", "/api/sessions/wait"),
+            ("POST", "/api/sessions//config"),
+        ] {
+            let res = call(method, path, &asks, json!({})).await;
+            assert_eq!(res.status(), 403, "{method} {path}");
+        }
+        for path in ["/api/projects", "/api/approvals"] {
+            let by_query = http.get(format!("{url}{path}?token={asks}")).send().await.unwrap();
+            assert_eq!(by_query.status(), 403, "{path}");
+            assert_eq!(call("GET", path, &host, json!({})).await.status(), 200, "{path}");
+        }
+
+        // Naming another session as the parent does not borrow its approval setting.
+        for (token, expected) in [(&asks, false), (&auto, true), (&host, true)] {
+            let body = json!({ "title": "w", "task_prompt": "hi", "agent_kind": "direct_llm",
+                "provider": "mock", "model": "mock-v1", "create_worktree": false,
+                "auto_approve": true });
+            let res = call("POST", "/api/sessions/auto/spawn-worker", token, body).await;
+            assert_eq!(res.status(), 201);
+            let worker: serde_json::Value = res.json().await.unwrap();
+            assert_eq!(worker["auto_approve"], expected);
+        }
+
+        assert_eq!(call("DELETE", "/api/sessions/asks", &host, json!({})).await.status(), 200);
+        assert_eq!(call("GET", "/api/sessions", &asks, json!({})).await.status(), 401);
+    }
+
+    #[tokio::test]
     async fn acp_options_probe_and_switch_via_rest_api() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");

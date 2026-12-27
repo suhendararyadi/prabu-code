@@ -60,5 +60,6 @@ ContextBoard                             prabu-ctl (MCP 9 tools)
 ### 4. Security Boundaries
 - Daemon binds strictly to `127.0.0.1:45207`.
 - Every `/api/*` and `/ws/*` endpoint enforces a 256-bit random token (Bearer header, `HttpOnly; SameSite=Strict` cookie, or query token on initial bootstrap) plus `Host` / `Origin` checks against DNS rebinding and CSRF.
+- Agents and terminals get a per-session `PRABU_TOKEN` limited to the routes in `auth::agent_may_call`. It is not a sandbox, because all processes share the app's UID.
 - The `PrabuHost` Android JavaScript bridge requires a per-launch capability token (`__PRABU_CAP__`).
 - API keys are encrypted at rest with `AndroidKeyStore` (AES-256-GCM) and kept in daemon memory only while running.

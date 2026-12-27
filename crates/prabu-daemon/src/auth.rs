@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, Method};
 use rand::RngCore;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 pub const COOKIE_NAME: &str = "prabu_session";
 
@@ -9,6 +11,9 @@ pub const COOKIE_NAME: &str = "prabu_session";
 pub struct AuthState {
     pub token: String,
     pub bind_host: String,
+    /// Limited tokens handed to agents, keyed by session id. They exist only in
+    /// memory, so a daemon restart revokes them all.
+    agent_tokens: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl AuthState {
@@ -37,11 +42,41 @@ impl AuthState {
             generate_hex_token()
         };
 
-        Ok(Self { token, bind_host })
+        Ok(Self {
+            token,
+            bind_host,
+            agent_tokens: Arc::default(),
+        })
     }
 
     pub fn verify_token(&self, candidate: &str) -> bool {
         constant_time_eq(self.token.as_bytes(), candidate.as_bytes())
+    }
+
+    /// Token for processes started on behalf of a session. It only opens the routes in
+    /// [`agent_may_call`], so leaking it does not hand over the whole daemon.
+    pub fn agent_token(&self, session_id: &str) -> String {
+        self.agent_tokens
+            .lock()
+            .unwrap()
+            .entry(session_id.to_string())
+            .or_insert_with(generate_hex_token)
+            .clone()
+    }
+
+    pub fn revoke_agent_token(&self, session_id: &str) {
+        self.agent_tokens.lock().unwrap().remove(session_id);
+    }
+
+    /// Session id the request's agent token was issued for, if it carries one.
+    pub fn agent_session(&self, headers: &HeaderMap, query_token: Option<&str>) -> Option<String> {
+        let candidate = self.extract_token(headers, query_token)?;
+        self.agent_tokens
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, token)| constant_time_eq(token.as_bytes(), candidate.as_bytes()))
+            .map(|(session_id, _)| session_id.clone())
     }
 
     pub fn extract_token(&self, headers: &HeaderMap, query_token: Option<&str>) -> Option<String> {
@@ -118,6 +153,22 @@ impl AuthState {
             self.token
         )
     }
+}
+
+/// Routes behind the `prabu_*` agent tools and `prabu-open-url`.
+pub fn agent_may_call(method: &Method, path: &str) -> bool {
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(
+        (method.as_str(), segments.as_slice()),
+        ("GET", ["api", "sessions"])
+            | ("GET", ["api", "sessions", _])
+            | ("GET", ["api", "sessions", _, "events"])
+            | ("POST", ["api", "sessions", "wait"])
+            | ("POST", ["api", "sessions", _, "spawn-worker" | "handoff" | "message"])
+            | ("GET" | "PUT", ["api", "projects", _, "board", _])
+            | ("GET", ["api", "worktrees", _, "diff"])
+            | ("POST", ["api", "host", "open-url"])
+    )
 }
 
 fn strip_port(authority: &str) -> &str {

@@ -248,7 +248,7 @@ public class PrabuService extends Service {
         File prefixDir = RuntimeInstaller.prefixDir(this);
         File webDir = RuntimeInstaller.webDir(this);
         File tokFile = tokenFile(this);
-        String token = readOrCreateToken(this);
+        readOrCreateToken(this);
         SecretVault vault = new SecretVault(this);
 
         int restarts = 0;
@@ -289,7 +289,6 @@ public class PrabuService extends Service {
                 } else if (xdgOpen.exists()) {
                     env.put("BROWSER", xdgOpen.getAbsolutePath());
                 }
-                env.put("PRABU_HOST_TOKEN", token);
                 env.put("PRABU_PKG_ID", getPackageName());
                 env.put("PRABU_ANDROID_IPC", "1");
                 for (Map.Entry<String, String> s : vault.loadAll().entrySet()) {

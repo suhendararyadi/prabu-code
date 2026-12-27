@@ -1,11 +1,13 @@
+use crate::auth::agent_may_call;
 use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
 use crate::state::{AppState, WsBroadcast, KNOWN_SECRET_KEYS};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -34,6 +36,33 @@ struct TokenQuery {
     q: Option<String>,
     since_seq: Option<i64>,
 }
+
+/// Turns away agent tokens on every route the agent tools do not need. Handlers
+/// themselves only accept the host token unless this check has let the agent through.
+async fn limit_agent_tokens(
+    State(state): State<AppState>,
+    Query(q): Query<TokenQuery>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if let Some(session_id) = state.auth.agent_session(req.headers(), q.token.as_deref()) {
+        if !agent_may_call(req.method(), req.uri().path()) {
+            return err_resp(StatusCode::FORBIDDEN, "not available to agents");
+        }
+        // Swap in the host token so handlers keep a single authorization check.
+        let host = format!("Bearer {}", state.auth.token);
+        let Ok(host) = header::HeaderValue::from_str(&host) else {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "invalid host token");
+        };
+        req.headers_mut().insert(header::AUTHORIZATION, host);
+        req.extensions_mut().insert(AgentCaller(session_id));
+    }
+    next.run(req).await
+}
+
+/// Session whose agent sent the request.
+#[derive(Clone)]
+struct AgentCaller(String);
 
 fn check_auth(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) -> Result<(), Response> {
     if !state.auth.verify_host_and_origin(headers) {
@@ -158,7 +187,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ws/pty/:id", get(ws_pty))
         // Static Web UI fallback
         .fallback_service(static_service)
-        .layer(axum::middleware::map_response(no_cache_html))
+        .layer(middleware::map_response(no_cache_html))
+        .layer(middleware::from_fn_with_state(state.clone(), limit_agent_tokens))
         .with_state(state)
 }
 
@@ -1316,6 +1346,7 @@ async fn delete_session(
     }
     state.cancel_session(&id);
     state.close_agent_tuis(&id);
+    state.auth.revoke_agent_token(&id);
     state.acp.close_session(&id).await;
     if let Ok(Some(s)) = state.db.get_session(id.clone()).await {
         if let Some(pid) = s.pty_id {
@@ -1420,10 +1451,14 @@ async fn spawn_worker_handler(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
     AxumPath(parent_id): AxumPath<String>,
-    Json(body): Json<SpawnWorkerRequest>,
+    caller: Option<Extension<AgentCaller>>,
+    Json(mut body): Json<SpawnWorkerRequest>,
 ) -> Response {
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
+    }
+    if let Some(Extension(AgentCaller(id))) = caller {
+        body.auto_approve = orchestrator::clamp_auto_approve(&state, &id, body.auto_approve).await;
     }
     match orchestrator::spawn_worker(&state, &parent_id, body).await {
         Ok(worker) => (StatusCode::CREATED, Json(worker)).into_response(),
@@ -1436,10 +1471,14 @@ async fn handoff_handler(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
     AxumPath(source_id): AxumPath<String>,
-    Json(body): Json<HandoffRequest>,
+    caller: Option<Extension<AgentCaller>>,
+    Json(mut body): Json<HandoffRequest>,
 ) -> Response {
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
+    }
+    if let Some(Extension(AgentCaller(id))) = caller {
+        body.auto_approve = orchestrator::clamp_auto_approve(&state, &id, body.auto_approve).await;
     }
     match orchestrator::handoff_session(&state, &source_id, body).await {
         Ok((handoff, target_session)) => (

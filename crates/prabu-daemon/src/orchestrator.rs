@@ -118,6 +118,18 @@ pub async fn set_session_status(
 pub const AGENT_BUSY_IN_CHAT: &str =
     "The agent is still working in chat. Stop the turn or wait for it to finish before opening it in the terminal.";
 
+/// An agent that must ask for approval cannot start another one that does not.
+pub async fn clamp_auto_approve(
+    state: &AppState,
+    caller_session_id: &str,
+    requested: Option<bool>,
+) -> Option<bool> {
+    match state.db.get_session(caller_session_id.to_string()).await {
+        Ok(Some(caller)) if caller.auto_approve => requested,
+        _ => Some(false),
+    }
+}
+
 /// Command name of the agent TUI that shares its conversation with this session's chat.
 pub fn session_tui_command(kind: &AgentKind) -> Option<&'static str> {
     match kind {
@@ -1045,7 +1057,7 @@ pub async fn build_agent_request(
         prefix_dir: Some(state.prefix_dir.clone()),
         extra_env,
         daemon_url: state.daemon_url.clone(),
-        daemon_token: state.auth.token.clone(),
+        daemon_token: state.auth.agent_token(&session.id),
         prabu_ctl_path: state.prabu_ctl_path.clone(),
         auto_approve: session.auto_approve,
         resume_session_id,
@@ -1949,12 +1961,16 @@ impl DaemonToolExecutor {
                 Ok(serde_json::to_string_pretty(&events)?)
             }
             "prabu_spawn_worker" => {
-                let req: SpawnWorkerRequest = serde_json::from_value(args)?;
+                let mut req: SpawnWorkerRequest = serde_json::from_value(args)?;
+                req.auto_approve =
+                    clamp_auto_approve(&self.state, session_id, req.auto_approve).await;
                 let worker = spawn_worker(&self.state, session_id, req).await?;
                 Ok(serde_json::to_string_pretty(&worker)?)
             }
             "prabu_handoff" => {
-                let req: HandoffRequest = serde_json::from_value(args)?;
+                let mut req: HandoffRequest = serde_json::from_value(args)?;
+                req.auto_approve =
+                    clamp_auto_approve(&self.state, session_id, req.auto_approve).await;
                 let (pkt, target) = handoff_session(&self.state, session_id, req).await?;
                 Ok(serde_json::to_string_pretty(&json!({
                     "handoff": pkt,
