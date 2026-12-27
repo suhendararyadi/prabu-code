@@ -1,5 +1,7 @@
 use crate::handoff::{digest_session, original_request, truncate_text, written_files};
-use crate::state::{AppState, WsBroadcast};
+use crate::state::{
+    engine_secret_keys, terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS,
+};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -741,7 +743,15 @@ pub async fn ensure_session_pty(
     }
 
     let pty_id = format!("pty-{}", &session.id[..session.id.len().min(8)]);
-    let env = state.child_env(Some(&session.id)).await;
+    let command = session.command.as_deref().unwrap_or_default().trim();
+    let is_claude = session.agent_kind == AgentKind::ClaudeBridge
+        && (command.is_empty() || is_native_claude_session(state, session).await);
+    let secret_keys = if is_claude {
+        engine_secret_keys(&session.agent_kind)
+    } else {
+        terminal_secret_keys(command)
+    };
+    let env = state.child_env(Some(&session.id), secret_keys).await;
     let wt_path = Path::new(&worktree.path);
     let resume_sid = state
         .db
@@ -989,7 +999,12 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
     };
 
     let pty_id = format!("pty-{}", &Uuid::new_v4().to_string()[..8]);
-    let env = state.child_env(Some(&session.id)).await;
+    let secret_keys = if is_agent_tui {
+        engine_secret_keys(&session.agent_kind)
+    } else {
+        KNOWN_SECRET_KEYS
+    };
+    let env = state.child_env(Some(&session.id), secret_keys).await;
     let wt_path = Path::new(&worktree.path);
     let bin = if raw_bin == "sh" {
         default_shell(&state.prefix_dir)
@@ -1024,8 +1039,10 @@ pub async fn build_agent_request(
     history: Vec<HistoryTurn>,
 ) -> AgentTurnRequest {
     let board_preamble = build_board_preamble(Path::new(&project.root_path));
-    let secrets = state.secrets_snapshot().await;
-    let extra_env = state.child_env(Some(&session.id)).await;
+    let secrets = state.secrets_for_turn(&session.agent_kind).await;
+    let extra_env = state
+        .child_env(Some(&session.id), engine_secret_keys(&session.agent_kind))
+        .await;
     let sid_key = session
         .agent_kind
         .session_id_setting_prefix()
@@ -1929,7 +1946,7 @@ impl DaemonToolExecutor {
                 if !allowed {
                     return Err(anyhow!("user rejected command: {command}"));
                 }
-                let env = self.state.child_env(Some(session_id)).await;
+                let env = self.state.child_env(Some(session_id), &[]).await;
                 let mut cmd = tokio::process::Command::new("sh");
                 cmd.arg("-c")
                     .arg(command)

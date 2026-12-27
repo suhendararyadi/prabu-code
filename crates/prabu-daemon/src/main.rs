@@ -3,6 +3,7 @@ use prabu_box::{
     bootstrap_prefix, parse_target_pkg, refresh_claude_native_wrapper, DEFAULT_PRABU_PKG,
 };
 use prabu_core::{DbHandle, SessionStatus};
+use prabu_daemon::state::KNOWN_SECRET_KEYS;
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
 use std::path::{Path, PathBuf};
@@ -126,6 +127,11 @@ async fn main() -> Result<()> {
         prabu_ctl_path,
         max_workers,
     );
+    // The state now holds the saved API keys. Drop them here so that engines, installers
+    // and other child processes do not all inherit them.
+    for key in KNOWN_SECRET_KEYS {
+        std::env::remove_var(key);
+    }
 
     // Wire OSC 7501 status updates from PTY sessions back into SQLite + WebSocket feed.
     let state_for_pty = state.clone();

@@ -890,6 +890,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <p className="modal-desc">
                 API keys are stored encrypted with AndroidKeyStore (AES-256-GCM) and kept in memory by the local daemon.
+                Single-provider engines only receive their own key. OpenCode, Kilo, Qwen, OpenClaw, Hermes and your own terminals receive all of them.
               </p>
               {secretMsg && <div className="inspector-banner">{secretMsg}</div>}
               {secretErr && <div className="error-banner">{secretErr}</div>}

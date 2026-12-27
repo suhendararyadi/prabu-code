@@ -329,7 +329,7 @@ mod tests {
         assert_ne!(asks, auto);
         assert_ne!(asks, host);
 
-        let env = state.child_env(Some("asks")).await;
+        let env = state.child_env(Some("asks"), state::KNOWN_SECRET_KEYS).await;
         assert!(env.iter().any(|(k, v)| k == "PRABU_TOKEN" && *v == asks));
         assert!(env.iter().all(|(_, v)| !v.contains(&host)));
 
@@ -391,6 +391,56 @@ mod tests {
 
         assert_eq!(call("DELETE", "/api/sessions/asks", &host, json!({})).await.status(), 200);
         assert_eq!(call("GET", "/api/sessions", &asks, json!({})).await.status(), 401);
+    }
+
+    #[tokio::test]
+    async fn engines_get_only_the_api_keys_they_can_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            DbHandle::open_in_memory().unwrap(),
+            PtyManager::new(),
+            AuthState::load_or_generate(None, Some("a".repeat(64)), "127.0.0.1".into()).unwrap(),
+            tmp.path().join("data"),
+            tmp.path().join("prefix"),
+            tmp.path().join("web"),
+            *b"com.prb.cc",
+            "http://127.0.0.1:1".into(),
+            None,
+            3,
+        );
+        for key in state::KNOWN_SECRET_KEYS {
+            state.secrets.write().await.insert(key.to_string(), format!("value-of-{key}"));
+        }
+        let all = state::KNOWN_SECRET_KEYS.len();
+        let keys_in = |env: Vec<(String, String)>| -> Vec<String> {
+            env.into_iter()
+                .filter(|(_, v)| v.starts_with("value-of-"))
+                .map(|(k, _)| k)
+                .collect()
+        };
+
+        for (kind, expected) in [
+            (AgentKind::ClaudeBridge, "ANTHROPIC_API_KEY"),
+            (AgentKind::AgyCli, "GEMINI_API_KEY"),
+            (AgentKind::CodexCli, "OPENAI_API_KEY"),
+            (AgentKind::ZCodeCli, "ZHIPU_API_KEY"),
+        ] {
+            let env = state.child_env(None, state::engine_secret_keys(&kind)).await;
+            assert_eq!(keys_in(env), [expected]);
+            let turn = state.secrets_for_turn(&kind).await;
+            assert_eq!(turn.keys().collect::<Vec<_>>(), [expected]);
+        }
+        assert_eq!(state.secrets_for_turn(&AgentKind::OpenCodeAcp).await.len(), all);
+
+        // The daemon needs the key to call the provider, but the agent's commands do not.
+        assert_eq!(state.secrets_for_turn(&AgentKind::DirectLlm).await.len(), all);
+        let direct = state::engine_secret_keys(&AgentKind::DirectLlm);
+        assert!(keys_in(state.child_env(None, direct).await).is_empty());
+
+        assert_eq!(state::terminal_secret_keys("").len(), all);
+        assert_eq!(state::terminal_secret_keys("bash -l").len(), all);
+        assert_eq!(state::terminal_secret_keys("claude"), ["ANTHROPIC_API_KEY"]);
+        assert_eq!(state::terminal_secret_keys("dsh --profile tui"), ["DEEPSEEK_API_KEY"]);
     }
 
     #[tokio::test]
