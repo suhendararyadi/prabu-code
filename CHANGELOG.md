@@ -4,7 +4,7 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.1] - 2026-12-27
 
 ### Added
 - **Terminal Messages in Chat**: what you and Claude Code say in a session's Terminal tab now also appears in its chat, and is included in handoffs and in what other agents can read. After `/clear` or `/resume` in the terminal, chat continues that same conversation. Other engines will follow.
