@@ -11,8 +11,8 @@ pub use agy_native::{
 };
 pub use claude_native::{
     detect_claude_platform, inspect_native_claude_status, install_official_claude_native,
-    write_claude_native_wrapper, NativeClaudeInstallResult, NativeClaudeStatus,
-    CLAUDE_RELEASES_BASE,
+    refresh_claude_native_wrapper, write_claude_native_wrapper, NativeClaudeInstallResult,
+    NativeClaudeStatus, CLAUDE_RELEASES_BASE,
 };
 pub use codex_native::{
     detect_codex_target, inspect_native_codex_status, install_official_codex_native,

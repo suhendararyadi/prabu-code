@@ -1,5 +1,7 @@
 use anyhow::Result;
-use prabu_box::{bootstrap_prefix, parse_target_pkg, DEFAULT_PRABU_PKG};
+use prabu_box::{
+    bootstrap_prefix, parse_target_pkg, refresh_claude_native_wrapper, DEFAULT_PRABU_PKG,
+};
 use prabu_core::{DbHandle, SessionStatus};
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
@@ -91,6 +93,9 @@ async fn main() -> Result<()> {
         .or_else(|| std::env::var("PREFIX").ok().map(PathBuf::from))
         .unwrap_or_else(|| data_dir.join("usr"));
     let _ = bootstrap_prefix(&prefix_dir, &target_pkg);
+    if let Err(e) = refresh_claude_native_wrapper(&prefix_dir, &target_pkg) {
+        tracing::warn!("could not refresh the Claude Code launcher: {e:#}");
+    }
 
     let db = DbHandle::open(&data_dir.join("prabu.db"))?;
     if let Ok(Some(saved_cap)) = db.get_setting("max_workers".into()).await {
