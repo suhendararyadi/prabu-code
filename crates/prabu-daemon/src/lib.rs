@@ -373,6 +373,159 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn session_runs_only_one_claude_process() {
+        use std::os::unix::fs::PermissionsExt;
+
+        fn pids(file: &std::path::Path) -> Vec<i32> {
+            std::fs::read_to_string(file)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .collect()
+        }
+        fn alive(pids: &[i32]) -> usize {
+            pids.iter()
+                .filter(|pid| unsafe { libc::kill(**pid, 0) } == 0)
+                .count()
+        }
+        async fn eventually(what: &str, check: impl Fn() -> bool) {
+            for _ in 0..100 {
+                if check() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("timed out waiting for {what}");
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::create_dir_all(prefix.join("home")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let mock_claude = prefix.join("bin/claude");
+        let script = r#"#!/bin/sh
+if [ "$1" != "-p" ]; then
+  echo $$ >> "$PREFIX/tui.pids"
+  exec sleep 30
+fi
+prompt="$(cat)"
+echo '{"type":"system","subtype":"init","session_id":"claude-sid-1","model":"claude-opus-5-6"}'
+echo $$ >> "$PREFIX/chat.pids"
+[ "$prompt" = "quick" ] || exec sleep 30
+echo '{"type":"result","subtype":"success","session_id":"claude-sid-1","is_error":false}'
+"#;
+        std::fs::write(&mock_claude, script).unwrap();
+        std::fs::set_permissions(&mock_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let chat_pids = prefix.join("chat.pids");
+        let tui_pids = prefix.join("tui.pids");
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let auth =
+            AuthState::load_or_generate(None, Some("d".repeat(64)), "127.0.0.1".into()).unwrap();
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            prefix,
+            tmp.path().join("web"),
+            *b"com.prb.cc",
+            "http://127.0.0.1:0".into(),
+            None,
+            3,
+        );
+        db.insert_project(Project {
+            id: "p-one".into(),
+            name: "One".into(),
+            root_path: repo.to_string_lossy().to_string(),
+            is_git: false,
+            default_branch: "main".into(),
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        db.insert_worktree(Worktree {
+            id: "w-one".into(),
+            project_id: "p-one".into(),
+            name: "main".into(),
+            path: repo.to_string_lossy().to_string(),
+            branch: "main".into(),
+            is_main: true,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        let sid = "s-one".to_string();
+        db.insert_session(Session {
+            id: sid.clone(),
+            project_id: "p-one".into(),
+            worktree_id: "w-one".into(),
+            parent_session_id: None,
+            handoff_from_session_id: None,
+            title: "One".into(),
+            agent_kind: AgentKind::ClaudeBridge,
+            provider: "claude-bridge".into(),
+            model: String::new(),
+            command: Some("native_glibc".into()),
+            status: SessionStatus::Idle,
+            unread: false,
+            auto_approve: false,
+            pty_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+        // Each message replaces the running turn, including the third one.
+        for n in 1..=3 {
+            orchestrator::start_turn(state.clone(), sid.clone(), format!("slow {n}"), true)
+                .await
+                .unwrap();
+            eventually("chat process", || pids(&chat_pids).len() == n).await;
+            eventually("previous process to exit", || alive(&pids(&chat_pids)) == 1).await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(alive(&pids(&chat_pids)), 1);
+            assert_eq!(state.active_turn_count(), 1);
+            let status = db.get_session(sid.clone()).await.unwrap().unwrap().status;
+            assert_eq!(status, SessionStatus::Working, "after message {n}");
+        }
+
+        // The terminal cannot resume the conversation while chat is using it.
+        let err = orchestrator::attach_session_tui(&state, &sid).await.unwrap_err();
+        assert_eq!(err.to_string(), orchestrator::AGENT_BUSY_IN_CHAT);
+        assert!(pids(&tui_pids).is_empty());
+
+        // Once chat stops, the terminal may take over.
+        assert!(state.cancel_session(&sid));
+        eventually("chat to stop", || state.active_turn_count() == 0).await;
+        assert_eq!(alive(&pids(&chat_pids)), 0);
+        let mut attached = orchestrator::attach_session_tui(&state, &sid).await;
+        for _ in 0..20 {
+            if attached.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            attached = orchestrator::attach_session_tui(&state, &sid).await;
+        }
+        attached.unwrap();
+        eventually("terminal process", || alive(&pids(&tui_pids)) == 1).await;
+
+        // A new chat message closes the terminal before it resumes, and nothing restarts it.
+        orchestrator::start_turn(state.clone(), sid.clone(), "quick".into(), true)
+            .await
+            .unwrap();
+        eventually("chat to finish", || state.active_turn_count() == 0).await;
+        assert_eq!(pids(&chat_pids).len(), 4);
+        assert_eq!(pids(&tui_pids).len(), 1);
+        assert_eq!(alive(&pids(&tui_pids)), 0);
+        assert_eq!(state.pty.active_count(), 0);
+    }
+
+    #[tokio::test]
     async fn native_claude_chat_stream_and_resume_api() {
         use std::os::unix::fs::PermissionsExt;
 
