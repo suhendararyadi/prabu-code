@@ -1,4 +1,6 @@
-use crate::handoff::{digest_session, original_request, truncate_text, written_files};
+use crate::handoff::{
+    context_packet, digest_session, files_modified_since, is_brief, original_request, truncate_text, written_files,
+};
 use crate::state::{
     engine_secret_keys, terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS,
 };
@@ -235,12 +237,11 @@ pub async fn start_turn(
             _ => {}
         }
     }
-    if record_user_msg {
-        if let Some(last) = history.last() {
-            if last.role == "user" && last.text == prompt {
-                history.pop();
-            }
-        }
+    if history
+        .last()
+        .is_some_and(|last| last.role == "user" && prompt.ends_with(&last.text))
+    {
+        history.pop();
     }
     if history.len() > 20 {
         history = history[history.len() - 20..].to_vec();
@@ -1337,6 +1338,101 @@ pub async fn spawn_worker(
         .unwrap_or(worker))
 }
 
+struct SessionContext {
+    request: Option<String>,
+    digest: String,
+    touched_files: Vec<String>,
+}
+
+async fn collect_context(
+    state: &AppState,
+    source: &Session,
+    worktree: &Worktree,
+) -> Result<SessionContext> {
+    let messages = state.db.list_user_messages(source.id.clone()).await?;
+    let recent_events = state.db.list_events(source.id.clone(), 400).await?;
+    let request = original_request(&messages);
+    let digest = digest_session(request.as_deref(), &messages, &recent_events);
+
+    let mut candidates: Vec<String> = git::status_files(Path::new(&worktree.path))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    candidates.extend(written_files(&recent_events, &worktree.path));
+    if !git::is_git_repo(Path::new(&worktree.path)) {
+        let root = PathBuf::from(&worktree.path);
+        let since = source.created_at.into();
+        candidates.extend(
+            tokio::task::spawn_blocking(move || files_modified_since(&root, since, 40)).await?,
+        );
+    }
+    let mut touched_files = Vec::new();
+    for path in candidates {
+        if !touched_files.contains(&path) {
+            touched_files.push(path);
+        }
+    }
+    Ok(SessionContext {
+        request,
+        digest,
+        touched_files,
+    })
+}
+
+/// Sends a message together with the context of another session in the same project.
+/// The chat shows only the message and a note about where the context came from.
+pub async fn start_turn_with_context(
+    state: AppState,
+    session_id: String,
+    prompt: String,
+    source_id: String,
+) -> Result<()> {
+    let session = state
+        .db
+        .get_session(session_id.clone())
+        .await?
+        .ok_or_else(|| anyhow!("session {session_id} not found"))?;
+    let source = state
+        .db
+        .get_session(source_id.clone())
+        .await?
+        .filter(|source| source.id != session.id && source.project_id == session.project_id)
+        .ok_or_else(|| anyhow!("context session {source_id} not found in this project"))?;
+    let worktree = state
+        .db
+        .get_worktree(source.worktree_id.clone())
+        .await?
+        .ok_or_else(|| anyhow!("worktree not found"))?;
+    if session.agent_kind == AgentKind::PtyTerminal
+        || (session.agent_kind == AgentKind::ClaudeBridge
+            && !is_native_claude_session(&state, &session).await)
+    {
+        return Err(anyhow!("this session runs in a terminal and cannot receive context"));
+    }
+    let context = collect_context(&state, &source, &worktree).await?;
+    let packet = context_packet(&source, &context.digest, &context.touched_files);
+
+    append_and_emit(
+        &state,
+        &session_id,
+        CanonicalEventKind::SystemNotice {
+            level: "info".into(),
+            text: format!("Added context from “{}”.", source.title),
+        },
+    )
+    .await?;
+    append_and_emit(
+        &state,
+        &session_id,
+        CanonicalEventKind::UserMessage {
+            text: prompt.clone(),
+        },
+    )
+    .await?;
+    start_turn(state, session_id, format!("{packet}{prompt}"), false).await
+}
+
 pub async fn handoff_session(
     state: &AppState,
     source_session_id: &str,
@@ -1358,13 +1454,17 @@ pub async fn handoff_session(
         .await?
         .ok_or_else(|| anyhow!("worktree not found"))?;
 
-    let opening = state.db.list_events_since(source.id.clone(), 0, 50).await?;
-    let recent_events = state.db.list_events(source.id.clone(), 400).await?;
-    let request = original_request(&opening);
+    let SessionContext {
+        request,
+        digest,
+        touched_files,
+    } = collect_context(state, &source, &source_wt).await?;
     let instructions = req.next_instructions.trim();
-    let goal = [req.goal.trim(), request.as_deref().unwrap_or(""), instructions]
-        .into_iter()
-        .find(|text| !text.is_empty())
+    let candidates = [request.as_deref().unwrap_or(""), instructions];
+    let goal = Some(req.goal.trim())
+        .filter(|goal| !goal.is_empty())
+        .or_else(|| candidates.into_iter().find(|text| !is_brief(text)))
+        .or_else(|| candidates.into_iter().find(|text| !text.is_empty()))
         .unwrap_or("Continue the task")
         .to_string();
 
@@ -1372,7 +1472,6 @@ pub async fn handoff_session(
     if summary == req.goal.trim() || summary == instructions {
         summary.clear();
     }
-    let digest = digest_session(request.as_deref(), &recent_events);
     if !digest.is_empty() {
         if !summary.is_empty() {
             summary.push_str("\n\n");
@@ -1405,21 +1504,6 @@ pub async fn handoff_session(
     } else {
         source_wt.clone()
     };
-
-    // Collect touched files from git status + recent ToolCalls.
-    let mut touched_files = Vec::new();
-    if let Ok(statuses) = git::status_files(Path::new(&source_wt.path)) {
-        for s in statuses {
-            if !touched_files.contains(&s.path) {
-                touched_files.push(s.path);
-            }
-        }
-    }
-    for path in written_files(&recent_events, &source_wt.path) {
-        if !touched_files.contains(&path) {
-            touched_files.push(path);
-        }
-    }
 
     let git_diff_excerpt = if req.include_diff {
         let mut diff = git::unified_diff(Path::new(&source_wt.path), None).unwrap_or_default();

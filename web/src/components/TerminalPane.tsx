@@ -206,7 +206,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     const term = new Terminal({
       cursorBlink: true,
       fontSize,
-      fontFamily: "'JetBrains Mono', ui-monospace, Menlo, monospace",
+      fontFamily: "'JetBrains Mono', 'Noto Sans Symbols 2', ui-monospace, Menlo, monospace",
       theme: theme === "light" ? LIGHT_TERM_THEME : DARK_TERM_THEME,
       scrollback: 5000,
     });

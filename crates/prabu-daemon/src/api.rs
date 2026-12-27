@@ -1415,6 +1415,9 @@ async fn list_handoffs(
 #[derive(Deserialize)]
 struct TurnBody {
     prompt: String,
+    /// Another session of the project whose context goes along with the prompt.
+    #[serde(default)]
+    context_from: Option<String>,
 }
 
 async fn send_turn(
@@ -1427,7 +1430,13 @@ async fn send_turn(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    match orchestrator::start_turn(state, id, body.prompt, true).await {
+    let started = match body.context_from.filter(|s| !s.trim().is_empty()) {
+        Some(source) => {
+            orchestrator::start_turn_with_context(state, id, body.prompt, source).await
+        }
+        None => orchestrator::start_turn(state, id, body.prompt, true).await,
+    };
+    match started {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }

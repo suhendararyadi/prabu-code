@@ -974,6 +974,25 @@ export const App: React.FC = () => {
     }
   };
 
+  // Work that moved on in another session since this one was last used.
+  const contextSource = useMemo(() => {
+    if (!activeSession || activeSession.agent_kind === "pty_terminal") return null;
+    return sessions
+      .filter(
+        (s) =>
+          s.project_id === activeSession.project_id &&
+          s.id !== activeSession.id &&
+          s.parent_session_id !== activeSession.id &&
+          s.agent_kind !== "pty_terminal" &&
+          Date.parse(s.updated_at) > Date.parse(activeSession.updated_at)
+      )
+      .reduce<Session | null>(
+        (latest, s) =>
+          !latest || Date.parse(s.updated_at) > Date.parse(latest.updated_at) ? s : latest,
+        null
+      );
+  }, [sessions, activeSession]);
+
   const handleOpenTerminal = useCallback(
     async (targetSession?: Session | null) => {
       setTerminalMounted(true);
@@ -1357,14 +1376,14 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSendPrompt = async (prompt: string) => {
+  const handleSendPrompt = async (prompt: string, contextFrom?: string) => {
     if (!activeSessionId) return;
     setStreamBuffers((prev) => ({
       ...prev,
       [activeSessionId]: { text: "", thinking: "" },
     }));
     try {
-      await api.sendTurn(activeSessionId, prompt);
+      await api.sendTurn(activeSessionId, prompt, contextFrom);
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : "Failed to send message");
     }
@@ -1762,6 +1781,7 @@ export const App: React.FC = () => {
                 onOpenClaudeSettings={() => openSettings("engines")}
                 onComposerDraftChange={setComposerDraft}
                 onSendPrompt={handleSendPrompt}
+                contextSource={contextSource}
                 onCancelTurn={handleCancelTurn}
                 onResolveApproval={handleResolveApproval}
                 onJumpSession={(id) => handleSelectSession(id)}

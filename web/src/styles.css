@@ -2291,8 +2291,12 @@ code {
 .terminal-surface {
   flex: 1;
   min-height: 0;
-  padding: 6px 8px;
   overflow: hidden;
+}
+
+/* The fit addon ignores padding on the container and would add a row that gets cut off. */
+.terminal-surface .xterm {
+  padding: 6px 8px;
 }
 
 .modifier-bar {
@@ -3496,6 +3500,23 @@ code {
 .popover-desc {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.context-offer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 8px;
+  color: var(--text-secondary);
+  font-size: 12.75px;
+}
+
+.context-offer-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .attachment-strip {
