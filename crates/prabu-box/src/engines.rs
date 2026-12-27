@@ -681,11 +681,11 @@ where
 
     let no_redirect = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("prabu-box/1.1.0 (Android ARM64)")
+        .user_agent(concat!("prabu-box/", env!("CARGO_PKG_VERSION"), " (Android ARM64)"))
         .build()
         .unwrap_or_default();
     let http = reqwest::Client::builder()
-        .user_agent("prabu-box/1.1.0 (Android ARM64)")
+        .user_agent(concat!("prabu-box/", env!("CARGO_PKG_VERSION"), " (Android ARM64)"))
         .build()
         .unwrap_or_default();
 

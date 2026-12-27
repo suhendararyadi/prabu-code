@@ -393,7 +393,15 @@ fn find_claude_credentials(
     candidates.into_iter().any(|p| p.exists())
 }
 
-fn write_mcp_config(req: &AgentTurnRequest) -> Option<PathBuf> {
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_mcp_config(req: &AgentTurnRequest) -> Option<TempFileGuard> {
     let ctl = req.prabu_ctl_path.as_ref()?;
     if !ctl.exists() {
         return None;
@@ -427,7 +435,12 @@ fn write_mcp_config(req: &AgentTurnRequest) -> Option<PathBuf> {
         }
     });
     if std::fs::write(&cfg_path, serde_json::to_string(&cfg).ok()?).is_ok() {
-        Some(cfg_path)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600));
+        }
+        Some(TempFileGuard(cfg_path))
     } else {
         None
     }
@@ -480,8 +493,9 @@ pub async fn run_claude_cli_turn(
         cmd.args(["--append-system-prompt", truncate_utf8(preamble, 6000)]);
     }
 
-    if let Some(mcp_path) = write_mcp_config(req) {
-        cmd.arg("--mcp-config").arg(mcp_path);
+    let _mcp_guard = write_mcp_config(req);
+    if let Some(guard) = &_mcp_guard {
+        cmd.arg("--mcp-config").arg(&guard.0);
     }
 
     let has_oauth_creds = find_claude_credentials(req.prefix_dir.as_deref(), &req.extra_env);
@@ -764,5 +778,64 @@ echo '{"type":"result","subtype":"success","session_id":"mock-sid-1","is_error":
         assert!(out.contains("--include-partial-messages"), "got: {out}");
         assert!(out.contains("--resume prev-99"), "got: {out}");
         assert!(out.contains("--permission-mode plan"), "got: {out}");
+    }
+
+    #[tokio::test]
+    async fn mcp_config_is_0600_and_cleaned_up_after_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("prabu-claude-mcp-{}", uuid::Uuid::new_v4()));
+        let prefix = dir.join("prefix");
+        let bin_dir = prefix.join("bin");
+        let wt = dir.join("wt");
+        let tmp_dir = dir.join("tmp");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let fake_ctl = bin_dir.join("prabu-ctl");
+        std::fs::write(&fake_ctl, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mock = bin_dir.join("claude");
+        let script = r#"#!/bin/sh
+mcp_path=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then mcp_path="$a"; fi
+  prev="$a"
+done
+mode=""
+if [ -n "$mcp_path" ] && [ -f "$mcp_path" ]; then
+  mode="$(stat -c %a "$mcp_path" 2>/dev/null || echo unknown)"
+fi
+echo '{"type":"system","subtype":"init","session_id":"mcp-sid","model":"test"}'
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"mode=%s|path=%s"}}}\n' "$mode" "$mcp_path"
+echo '{"type":"result","subtype":"success","session_id":"mcp-sid","is_error":false}'
+"#;
+        std::fs::write(&mock, script).unwrap();
+        std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = vec![("TMPDIR".into(), tmp_dir.to_string_lossy().to_string())];
+        let mut req = make_req(&prefix, &wt, "Hi", env);
+        req.session_id = "sid-mcp-clean".into();
+        req.prabu_ctl_path = Some(fake_ctl);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_ctx, crx) = watch::channel(false);
+        run_claude_cli_turn(&req, ClaudeCliOptions::default(), tx, crx)
+            .await
+            .unwrap();
+
+        let mut out = String::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentStreamEvent::Text(t) = ev {
+                out.push_str(&t);
+            }
+        }
+        let expected_path = tmp_dir.join("prabu-mcp-sid-mcp-clean.json");
+        assert!(out.contains("mode=600"), "expected 0600 perms, got: {out}");
+        assert!(!expected_path.exists(), "temp MCP config should be deleted after turn");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

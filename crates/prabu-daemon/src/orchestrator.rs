@@ -355,6 +355,15 @@ pub async fn start_turn(
                     .await;
                 }
                 AgentStreamEvent::Status(st) => {
+                    if st.is_terminal_state() {
+                        flush_buffers(
+                            &state_for_stream,
+                            &sid_for_stream,
+                            &mut think_buf,
+                            &mut text_buf,
+                        )
+                        .await;
+                    }
                     let _ = set_session_status(&state_for_stream, &sid_for_stream, st, None).await;
                 }
                 AgentStreamEvent::Notice { level, text } => {
@@ -469,14 +478,27 @@ pub async fn start_turn(
                         let t = s.trim();
                         !t.is_empty() && t != "default"
                     });
-                let sandbox_mode = state_done
+                let sandbox_mode = match state_done
                     .db
                     .get_setting(format!("codex_sandbox:{sid_done}"))
                     .await
                     .ok()
                     .flatten()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "danger-full-access".into());
+                {
+                    Some(v) => v,
+                    None => {
+                        let profile = state_done
+                            .db
+                            .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        crate::state::default_codex_sandbox_for_profile(&profile, auto_approve)
+                            .into()
+                    }
+                };
                 let reasoning_effort = state_done
                     .db
                     .get_setting(format!("codex_effort:{sid_done}"))
@@ -545,20 +567,26 @@ pub async fn start_turn(
                     .ok()
                     .flatten()
                     .filter(|s| !s.trim().is_empty());
-                let perm_mode = state_done
+                let perm_mode = match state_done
                     .db
                     .get_setting(format!("claude_mode:{sid_done}"))
                     .await
                     .ok()
                     .flatten()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        if auto_approve {
-                            "bypassPermissions".into()
-                        } else {
-                            "acceptEdits".into()
-                        }
-                    });
+                {
+                    Some(v) => v,
+                    None => {
+                        let profile = state_done
+                            .db
+                            .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        crate::state::default_claude_mode_for_profile(&profile, auto_approve).into()
+                    }
+                };
                 let opts = ClaudeCliOptions {
                     resume_session_id: stored_sid.clone(),
                     permission_mode: perm_mode.clone(),
@@ -1493,7 +1521,8 @@ pub async fn wait_for_sessions(
     timeout_secs: u64,
 ) -> Result<Vec<Session>> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.clamp(1, 600));
-    loop {
+    let mut rx = state.event_tx.subscribe();
+    let check_all = || async {
         let mut results = Vec::new();
         let mut all_done = true;
         for sid in session_ids {
@@ -1504,10 +1533,37 @@ pub async fn wait_for_sessions(
                 results.push(s);
             }
         }
+        Ok::<(Vec<Session>, bool), anyhow::Error>((results, all_done))
+    };
+
+    loop {
+        let (results, all_done) = check_all().await?;
         if all_done || tokio::time::Instant::now() >= deadline {
             return Ok(results);
         }
-        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        tokio::select! {
+            ev = rx.recv() => {
+                match ev {
+                    Ok(WsBroadcast::SessionUpdated { session }) => {
+                        if !session_ids.iter().any(|id| id == &session.id) {
+                            continue;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        let (res, _) = check_all().await?;
+                        return Ok(res);
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                let (res, _) = check_all().await?;
+                return Ok(res);
+            }
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
     }
 }
 

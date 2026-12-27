@@ -1,14 +1,17 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRightLeft,
   Check,
+  Columns2,
   FolderGit2,
   GitFork,
+  Globe,
   MoreHorizontal,
   PanelLeft,
   PanelRight,
   Pencil,
   Plus,
+  Search,
   SquarePen,
   TerminalSquare,
   Trash2,
@@ -23,7 +26,9 @@ import {
   BridgeConfig,
   CanonicalEvent,
   DaemonInfo,
+  FileEntry,
   getHostToken,
+  GithubIssue,
   OtaCheckResult,
   OtaProgressEvent,
   OtaStatus,
@@ -46,12 +51,26 @@ import {
 } from "./api/engines";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
-import { TerminalPane } from "./components/TerminalPane";
-import { DiffFilesPane } from "./components/DiffFilesPane";
 import { HandoffModal } from "./components/HandoffModal";
 import { NewSessionModal } from "./components/NewSessionModal";
-import { SettingsModal, SettingsTab } from "./components/SettingsModal";
+import type { SettingsTab } from "./components/SettingsModal";
 import { BottomSheet, SheetOptionRow } from "./components/BottomSheet";
+
+const TerminalPane = React.lazy(() =>
+  import("./components/TerminalPane").then((m) => ({ default: m.TerminalPane }))
+);
+const SettingsModal = React.lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const DiffFilesPane = React.lazy(() =>
+  import("./components/DiffFilesPane").then((m) => ({ default: m.DiffFilesPane }))
+);
+const PreviewPane = React.lazy(() =>
+  import("./components/PreviewPane").then((m) => ({ default: m.PreviewPane }))
+);
+const CommandPalette = React.lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
 
 interface StreamBuffer {
   text: string;
@@ -150,7 +169,7 @@ export const App: React.FC = () => {
   const resolvedTheme: ResolvedTheme = themePref === "system" ? systemTheme : themePref;
 
   const [claudeMode, setClaudeMode] = useState("acceptEdits");
-  const [codexSandbox, setCodexSandbox] = useState("danger-full-access");
+  const [codexSandbox, setCodexSandbox] = useState("workspace-write");
   const [codexEffort, setCodexEffort] = useState("");
   const [acpInfo, setAcpInfo] = useState<AcpSessionInfo | null>(null);
   const [acpLoading, setAcpLoading] = useState(false);
@@ -162,12 +181,26 @@ export const App: React.FC = () => {
   const [isNarrowInspector, setIsNarrowInspector] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 1200 : false
   );
-  const [centerMode, setCenterMode] = useState<"chat" | "terminal">("chat");
+  const [centerMode, setCenterMode] = useState<"chat" | "terminal" | "preview">("chat");
+  const [terminalMounted, setTerminalMounted] = useState(false);
+  const [previewMounted, setPreviewMounted] = useState(false);
+  const [splitMode, setSplitMode] = useState(false);
+  const [splitRightPane, setSplitRightPane] = useState<"terminal" | "preview">("terminal");
+  const [showPalette, setShowPalette] = useState(false);
+  const [worktreeFiles, setWorktreeFiles] = useState<FileEntry[]>([]);
+  const [paletteOpenFile, setPaletteOpenFile] = useState<{ path: string; nonce: number } | null>(null);
+  const [inspectorRequestedTab, setInspectorRequestedTab] = useState<{
+    tab: "diff" | "files" | "board" | "issues";
+    nonce: number;
+  } | null>(null);
   const [attachingTui, setAttachingTui] = useState(false);
   const [showSidebar, setShowSidebar] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 960 : true
   );
   const [showInspector, setShowInspector] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1280 : false
+  );
+  const [inspectorMounted, setInspectorMounted] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1280 : false
   );
   const [changedFilesCount, setChangedFilesCount] = useState(0);
@@ -202,6 +235,12 @@ export const App: React.FC = () => {
   const chatOverlayCloserRef = useRef<(() => boolean) | null>(null);
   const termOverlayCloserRef = useRef<(() => boolean) | null>(null);
   const swipeStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
+  const activeProjectIdRef = useRef<string | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const lastEventSeqRef = useRef<number>(0);
+  const loadWorkspaceRef = useRef<(projectId: string | null) => Promise<void> | void>(() => {});
+  const pendingDeltasRef = useRef<Record<string, StreamBuffer>>({});
+  const deltaRafRef = useRef<number | null>(null);
 
   const registerChatOverlayCloser = useCallback((fn: (() => boolean) | null) => {
     chatOverlayCloserRef.current = fn;
@@ -278,9 +317,30 @@ export const App: React.FC = () => {
     setQuickAgent(ready?.kind || "direct_llm");
   }, [daemonInfo]);
 
+  // Lazily mount the inspector pane on first open.
+  useEffect(() => {
+    if (showInspector) setInspectorMounted(true);
+  }, [showInspector]);
+
+  // Global Cmd/Ctrl+K shortcut for Command Palette.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   // Native Android back button handler (strict top-down dismissal).
   useEffect(() => {
     window.__prabuHandleBack = () => {
+      if (showPalette) {
+        setShowPalette(false);
+        return true;
+      }
       if (sessionMenuOpen) {
         setSessionMenuOpen(false);
         return true;
@@ -311,7 +371,7 @@ export const App: React.FC = () => {
         setShowSidebar(false);
         return true;
       }
-      if (centerMode === "terminal") {
+      if (centerMode === "terminal" || centerMode === "preview") {
         setCenterMode("chat");
         return true;
       }
@@ -321,6 +381,7 @@ export const App: React.FC = () => {
       delete window.__prabuHandleBack;
     };
   }, [
+    showPalette,
     sessionMenuOpen,
     showSettings,
     showNewSession,
@@ -492,6 +553,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setEditingTitle(false);
+    lastEventSeqRef.current = 0;
     if (!activeSessionId) {
       setEvents([]);
       setAcpInfo(null);
@@ -529,7 +591,7 @@ export const App: React.FC = () => {
         .getCodexConfig(activeSessionId)
         .then((cfg) => {
           if (!cancelled) {
-            setCodexSandbox(cfg.sandbox_mode || "danger-full-access");
+            setCodexSandbox(cfg.sandbox_mode || "workspace-write");
             setCodexEffort(cfg.reasoning_effort || "");
           }
         })
@@ -541,27 +603,92 @@ export const App: React.FC = () => {
     };
   }, [activeSessionId, activeSession?.agent_kind, probeAcp]);
 
-  // Live WebSocket stream
+  // Keep latest IDs/callbacks in refs so the global event WebSocket never reconnects on session switches.
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    lastEventSeqRef.current = events.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0);
+  }, [events]);
+
+  useEffect(() => {
+    loadWorkspaceRef.current = loadWorkspace;
+  }, [loadWorkspace]);
+
+  // Persistent live WebSocket stream with exponential backoff and rAF delta batching.
   useEffect(() => {
     let ws: WebSocket | null = null;
     let timer: number | undefined;
     let alive = true;
+    let backoffMs = 500;
+    let hasConnectedOnce = false;
+
+    const flushPendingDeltas = () => {
+      deltaRafRef.current = null;
+      const queued = pendingDeltasRef.current;
+      const keys = Object.keys(queued);
+      if (keys.length === 0) return;
+      pendingDeltasRef.current = {};
+      setStreamBuffers((prev) => {
+        const next = { ...prev };
+        for (const sid of keys) {
+          const add = queued[sid];
+          const cur = next[sid] || { text: "", thinking: "" };
+          next[sid] = {
+            text: cur.text + add.text,
+            thinking: cur.thinking + add.thinking,
+          };
+        }
+        return next;
+      });
+    };
+
+    const mergeEvents = (incoming: CanonicalEvent[]) => {
+      if (incoming.length === 0) return;
+      setEvents((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        const additions = incoming.filter((ev) => !seen.has(ev.id));
+        if (additions.length === 0) return prev;
+        return [...prev, ...additions].sort((a, b) => a.seq - b.seq);
+      });
+    };
 
     const connect = () => {
       if (!alive) return;
       ws = new WebSocket(wsUrl("/ws/events"));
+      ws.onopen = () => {
+        backoffMs = 500;
+        if (hasConnectedOnce) {
+          void loadWorkspaceRef.current(activeProjectIdRef.current);
+          const sid = activeSessionIdRef.current;
+          if (sid) {
+            api
+              .listEvents(sid, lastEventSeqRef.current)
+              .then(mergeEvents)
+              .catch(() => {});
+          }
+        }
+        hasConnectedOnce = true;
+      };
       ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data) as WsMessage;
           switch (msg.type) {
             case "session_updated":
               setSessions((prev) => {
-                if (activeProjectId && msg.session.project_id !== activeProjectId) {
+                const projId = activeProjectIdRef.current;
+                if (projId && msg.session.project_id !== projId) {
                   return prev;
                 }
                 return upsertSession(prev, msg.session);
               });
               if (msg.session.status !== "working") {
+                delete pendingDeltasRef.current[msg.session.id];
                 setStreamBuffers((prev) => {
                   if (!prev[msg.session.id]) return prev;
                   const next = { ...prev };
@@ -573,18 +700,18 @@ export const App: React.FC = () => {
                 }
               }
               break;
-            case "stream_delta":
-              setStreamBuffers((prev) => {
-                const cur = prev[msg.session_id] || { text: "", thinking: "" };
-                return {
-                  ...prev,
-                  [msg.session_id]:
-                    msg.kind === "text"
-                      ? { ...cur, text: cur.text + msg.delta }
-                      : { ...cur, thinking: cur.thinking + msg.delta },
-                };
-              });
+            case "stream_delta": {
+              const sid = msg.session_id;
+              const cur = pendingDeltasRef.current[sid] || { text: "", thinking: "" };
+              pendingDeltasRef.current[sid] =
+                msg.kind === "text"
+                  ? { ...cur, text: cur.text + msg.delta }
+                  : { ...cur, thinking: cur.thinking + msg.delta };
+              if (deltaRafRef.current === null) {
+                deltaRafRef.current = window.requestAnimationFrame(flushPendingDeltas);
+              }
               break;
+            }
             case "event_appended":
               if (
                 msg.event.payload.type === "assistant_message" ||
@@ -592,6 +719,13 @@ export const App: React.FC = () => {
               ) {
                 const kindKey =
                   msg.event.payload.type === "assistant_message" ? "text" : "thinking";
+                const pending = pendingDeltasRef.current[msg.event.session_id];
+                if (pending) {
+                  pendingDeltasRef.current[msg.event.session_id] = {
+                    ...pending,
+                    [kindKey]: "",
+                  };
+                }
                 setStreamBuffers((prev) => {
                   const cur = prev[msg.event.session_id];
                   if (!cur) return prev;
@@ -601,7 +735,10 @@ export const App: React.FC = () => {
                   };
                 });
               }
-              if (msg.event.session_id === activeSessionId) {
+              if (msg.event.session_id === activeSessionIdRef.current) {
+                if (msg.event.seq > lastEventSeqRef.current) {
+                  lastEventSeqRef.current = msg.event.seq;
+                }
                 setEvents((prev) =>
                   prev.some((x) => x.id === msg.event.id) ? prev : [...prev, msg.event]
                 );
@@ -618,7 +755,7 @@ export const App: React.FC = () => {
               );
               break;
             case "board_updated":
-              if (msg.project_id === activeProjectId) {
+              if (msg.project_id === activeProjectIdRef.current) {
                 setBoardTick((t) => t + 1);
               }
               break;
@@ -661,7 +798,9 @@ export const App: React.FC = () => {
       };
       ws.onclose = () => {
         if (alive) {
-          timer = window.setTimeout(connect, 2000);
+          const wait = backoffMs;
+          backoffMs = Math.min(backoffMs * 2, 5000);
+          timer = window.setTimeout(connect, wait);
         }
       };
     };
@@ -670,16 +809,30 @@ export const App: React.FC = () => {
     return () => {
       alive = false;
       if (timer) window.clearTimeout(timer);
+      if (deltaRafRef.current !== null) {
+        window.cancelAnimationFrame(deltaRafRef.current);
+        deltaRafRef.current = null;
+      }
       ws?.close();
     };
-  }, [activeProjectId, activeSessionId, notify]);
+  }, [notify]);
 
   // Android host lifecycle resync
   useEffect(() => {
     const resync = () => {
       loadWorkspace(activeProjectId);
       if (activeSessionId) {
-        api.listEvents(activeSessionId).then(setEvents).catch(() => {});
+        api
+          .listEvents(activeSessionId, lastEventSeqRef.current)
+          .then((incoming) => {
+            if (incoming.length === 0) return;
+            setEvents((prev) => {
+              const seen = new Set(prev.map((x) => x.id));
+              const add = incoming.filter((ev) => !seen.has(ev.id));
+              return add.length === 0 ? prev : [...prev, ...add].sort((a, b) => a.seq - b.seq);
+            });
+          })
+          .catch(() => {});
       }
     };
     const onVis = () => {
@@ -700,6 +853,22 @@ export const App: React.FC = () => {
         : worktrees[0] || null,
     [worktrees, activeSession]
   );
+
+  const refreshWorktreeFiles = useCallback(() => {
+    const wtId = activeWorktree?.id;
+    if (!wtId) {
+      setWorktreeFiles([]);
+      return;
+    }
+    api
+      .listFiles(wtId)
+      .then((list) => setWorktreeFiles(list))
+      .catch(() => {});
+  }, [activeWorktree?.id]);
+
+  useEffect(() => {
+    refreshWorktreeFiles();
+  }, [refreshWorktreeFiles]);
 
   // Mobile edge-swipe gestures (skip inside horizontal scrollers & terminal).
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -783,7 +952,12 @@ export const App: React.FC = () => {
 
   const handleOpenTerminal = useCallback(
     async (targetSession?: Session | null) => {
-      setCenterMode("terminal");
+      setTerminalMounted(true);
+      if (splitMode && !isCompact) {
+        setSplitRightPane("terminal");
+      } else {
+        setCenterMode("terminal");
+      }
       const sess = targetSession ?? activeSession;
       if (!sess) return;
       setAttachingTui(true);
@@ -798,7 +972,98 @@ export const App: React.FC = () => {
         setAttachingTui(false);
       }
     },
-    [activeSession, notify]
+    [activeSession, splitMode, isCompact, notify]
+  );
+
+  const handleOpenPreview = useCallback(() => {
+    setPreviewMounted(true);
+    if (splitMode && !isCompact) {
+      setSplitRightPane("preview");
+    } else {
+      setCenterMode("preview");
+    }
+  }, [splitMode, isCompact]);
+
+  const handleToggleSplit = useCallback(() => {
+    if (!splitMode) {
+      if (centerMode === "preview") {
+        setSplitRightPane("preview");
+        setPreviewMounted(true);
+      } else {
+        setSplitRightPane("terminal");
+        setTerminalMounted(true);
+      }
+      setCenterMode("chat");
+      setSplitMode(true);
+    } else {
+      setSplitMode(false);
+    }
+  }, [splitMode, centerMode]);
+
+  const handleOpenBoard = useCallback(() => {
+    setInspectorMounted(true);
+    setShowInspector(true);
+    setInspectorRequestedTab({ tab: "board", nonce: Date.now() });
+  }, []);
+
+  const handleOpenPaletteFile = useCallback((path: string) => {
+    setInspectorMounted(true);
+    setShowInspector(true);
+    setInspectorRequestedTab({ tab: "files", nonce: Date.now() });
+    setPaletteOpenFile({ path, nonce: Date.now() });
+  }, []);
+
+  const handleWorktreeChanged = useCallback(() => {
+    if (activeProjectId) {
+      api.listWorktrees(activeProjectId).then(setWorktrees).catch(() => {});
+    }
+    refreshWorktreeFiles();
+    setDiffRefreshTick((t) => t + 1);
+  }, [activeProjectId, refreshWorktreeFiles]);
+
+  const handleStartIssueWorktree = useCallback(
+    async (issue: GithubIssue) => {
+      if (!activeProjectId) {
+        notify("Open or create a project first");
+        return;
+      }
+      try {
+        const wtName = `issue-${issue.number}`;
+        const branch = `feat/issue-${issue.number}`;
+        let wt = worktrees.find((w) => w.name === wtName || w.branch === branch) || null;
+        if (!wt) {
+          wt = await api.createWorktree(activeProjectId, wtName, branch);
+          setWorktrees((prev) => (prev.some((x) => x.id === wt!.id) ? prev : [...prev, wt!]));
+        }
+        const cfg = quickConfigFor(quickAgent);
+        const s = await api.createSession({
+          project_id: activeProjectId,
+          worktree_id: wt.id,
+          title: `Issue #${issue.number}: ${issue.title}`.slice(0, 60),
+          agent_kind: quickAgent,
+          provider: cfg.provider,
+          command: cfg.command,
+          auto_approve: false,
+        });
+        setSessions((prev) => upsertSession(prev, s));
+        setActiveSessionId(s.id);
+        setCenterMode("chat");
+        if (isNarrowInspector) setShowInspector(false);
+        const prompt = [
+          `Work on GitHub Issue #${issue.number}: ${issue.title}`,
+          `URL: ${issue.url}`,
+          issue.body?.trim() ? `\n${issue.body.trim().slice(0, 2000)}` : "",
+          `\nPlease inspect the repo and propose or implement a minimal fix on branch \`${wt.branch}\`.`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        setComposerDraft(prompt);
+        notify(`Prepared worktree ${wt.branch} for Issue #${issue.number}`);
+      } catch (e: unknown) {
+        notify(e instanceof Error ? e.message : "Failed to start issue worktree");
+      }
+    },
+    [activeProjectId, worktrees, quickAgent, isNarrowInspector, notify]
   );
 
   const handleOpenChat = useCallback(() => {
@@ -1161,9 +1426,11 @@ export const App: React.FC = () => {
 
   const handleQuoteToAgent = (snippet: string) => {
     setComposerDraft((prev) => (prev ? `${prev}\n\n${snippet}` : snippet));
-    setCenterMode("chat");
+    if (!(splitMode && !isCompact)) {
+      setCenterMode("chat");
+    }
     if (isNarrowInspector) setShowInspector(false);
-    notify("Quoted diff line into composer");
+    notify("Quoted into composer");
   };
 
   const activeStream = activeSessionId ? streamBuffers[activeSessionId] : undefined;
@@ -1171,6 +1438,9 @@ export const App: React.FC = () => {
   const nativeClaudeInstalled = !!daemonInfo?.claude_native?.claude_installed;
   const nativeAgyInstalled = !!daemonInfo?.agy_native?.installed;
   const nativeCodexInstalled = !!daemonInfo?.codex_native?.installed;
+  const isSplit = splitMode && !isCompact;
+  const terminalVisible = isSplit ? splitRightPane === "terminal" : centerMode === "terminal";
+  const previewVisible = isSplit ? splitRightPane === "preview" : centerMode === "preview";
 
   const shellClasses = [
     "app-shell",
@@ -1287,6 +1557,16 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="icon-btn header-icon-btn"
+              onClick={() => setShowPalette(true)}
+              title="Search & commands (Ctrl+K)"
+              aria-label="Open command palette"
+            >
+              <Search size={17} />
+            </button>
+
+            <button
+              type="button"
+              className="icon-btn header-icon-btn"
               onClick={handleNewChat}
               title="New chat"
               aria-label="New chat"
@@ -1296,19 +1576,47 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              className={`icon-btn header-icon-btn ${centerMode === "terminal" ? "active" : ""}`}
+              className={`icon-btn header-icon-btn ${terminalVisible ? "active" : ""}`}
               onClick={() => {
-                if (centerMode === "terminal") {
+                if (terminalVisible && !isSplit) {
                   handleOpenChat();
                 } else {
                   void handleOpenTerminal();
                 }
               }}
-              title={centerMode === "terminal" ? "Back to chat" : "Open terminal"}
-              aria-label={centerMode === "terminal" ? "Back to chat" : "Open terminal"}
+              title={terminalVisible && !isSplit ? "Back to chat" : "Open terminal"}
+              aria-label={terminalVisible && !isSplit ? "Back to chat" : "Open terminal"}
             >
               <TerminalSquare size={18} />
             </button>
+
+            <button
+              type="button"
+              className={`icon-btn header-icon-btn ${previewVisible ? "active" : ""}`}
+              onClick={() => {
+                if (previewVisible && !isSplit) {
+                  handleOpenChat();
+                } else {
+                  handleOpenPreview();
+                }
+              }}
+              title={previewVisible && !isSplit ? "Back to chat" : "Live preview"}
+              aria-label={previewVisible && !isSplit ? "Back to chat" : "Open live preview"}
+            >
+              <Globe size={18} />
+            </button>
+
+            {!isCompact && (
+              <button
+                type="button"
+                className={`icon-btn header-icon-btn ${isSplit ? "active" : ""}`}
+                onClick={handleToggleSplit}
+                title={isSplit ? "Exit split view" : "Split view"}
+                aria-label={isSplit ? "Exit split view" : "Toggle split view"}
+              >
+                <Columns2 size={18} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1377,104 +1685,173 @@ export const App: React.FC = () => {
                 </div>
               </div>
             )}
-          <div className={centerMode === "chat" ? "fill" : "hidden"}>
-            <ChatPane
-              session={activeSession}
-              projects={projects}
-              activeProject={activeProject}
-              activeWorktreeBranch={activeWorktree?.branch || null}
-              quickAgent={quickAgent}
-              onSelectQuickAgent={(kind) => {
-                quickAgentTouchedRef.current = true;
-                setQuickAgent(kind);
-              }}
-              onSelectProject={setActiveProjectId}
-              onNewProject={openNewProjectModal}
-              onQuickStartPrompt={handleQuickStartPrompt}
-              onRegisterOverlayCloser={registerChatOverlayCloser}
-              onOpenInspector={() => setShowInspector(true)}
-              onOpenAdvancedNewSession={() => {
-                if (!activeProjectId) openNewProjectModal();
-                else setShowNewSession(true);
-              }}
-              events={events}
-              approvals={approvals}
-              composerDraft={composerDraft}
-              streamingText={activeStream?.text || ""}
-              streamingThinking={activeStream?.thinking || ""}
-              claudeMode={claudeMode}
-              codexSandbox={codexSandbox}
-              codexEffort={codexEffort}
-              nativeClaudeInstalled={nativeClaudeInstalled}
-              nativeAgyInstalled={nativeAgyInstalled}
-              nativeCodexInstalled={nativeCodexInstalled}
-              opencodeAvailable={!!daemonInfo?.opencode_available}
-              engines={daemonInfo?.engines}
-              acpInfo={acpInfo}
-              acpLoading={acpLoading}
-              acpError={acpError}
-              onSelectAcpOption={handleSelectAcpOption}
-              onRefreshAcpOptions={() => activeSessionId && probeAcp(activeSessionId)}
-              onUpdateDirectModel={handleUpdateDirectModel}
-              onUpdateClaudeConfig={handleUpdateClaudeConfig}
-              onUpdateCodexConfig={handleUpdateCodexConfig}
-              onOpenClaudeSettings={() => openSettings("engines")}
-              onComposerDraftChange={setComposerDraft}
-              onSendPrompt={handleSendPrompt}
-              onCancelTurn={handleCancelTurn}
-              onResolveApproval={handleResolveApproval}
-              onJumpSession={(id) => handleSelectSession(id)}
-              onOpenSpawn={() => setModalMode("spawn")}
-              onOpenHandoff={() => setModalMode("handoff")}
-              onSwitchTerminal={() => {
-                void handleOpenTerminal();
-              }}
-              onLaunchClaudeTui={handleLaunchClaudeTui}
-              onLaunchAgyTui={handleLaunchAgyTui}
-              onLaunchCodexTui={handleLaunchCodexTui}
-              onCopyNotice={notify}
-            />
-          </div>
-          <div className={centerMode === "terminal" ? "fill" : "hidden"}>
-            <TerminalPane
-              session={activeSession}
-              worktreePath={activeWorktree?.path || null}
-              theme={resolvedTheme}
-              engines={daemonInfo?.engines}
-              opencodeAvailable={!!daemonInfo?.opencode_available}
-              nativeClaudeInstalled={nativeClaudeInstalled}
-              nativeAgyInstalled={nativeAgyInstalled}
-              nativeCodexInstalled={nativeCodexInstalled}
-              attaching={attachingTui}
-              onResumeSessionTui={() => {
-                void handleOpenTerminal();
-              }}
-              onOpenClaudeSettings={() => openSettings("engines")}
-              onOpenEnginesSettings={() => openSettings("engines")}
-              onRegisterOverlayCloser={registerTermOverlayCloser}
-              onError={notify}
-              visible={centerMode === "terminal"}
-              onPtyAttached={(sid, ptyId) => {
-                setSessions((prev) =>
-                  prev.map((s) => (s.id === sid ? { ...s, pty_id: ptyId } : s))
-                );
-              }}
-            />
+          <div className={`center-panes ${isSplit ? "is-split" : ""}`}>
+            <div className={isSplit || centerMode === "chat" ? "split-left-pane" : "hidden"}>
+              <ChatPane
+                session={activeSession}
+                projects={projects}
+                activeProject={activeProject}
+                activeWorktreeBranch={activeWorktree?.branch || null}
+                worktreeFiles={worktreeFiles}
+                onRefreshWorktreeFiles={refreshWorktreeFiles}
+                onOpenPreview={handleOpenPreview}
+                onOpenBoard={handleOpenBoard}
+                onNewChat={handleNewChat}
+                quickAgent={quickAgent}
+                onSelectQuickAgent={(kind) => {
+                  quickAgentTouchedRef.current = true;
+                  setQuickAgent(kind);
+                }}
+                onSelectProject={setActiveProjectId}
+                onNewProject={openNewProjectModal}
+                onQuickStartPrompt={handleQuickStartPrompt}
+                onRegisterOverlayCloser={registerChatOverlayCloser}
+                onOpenInspector={() => setShowInspector(true)}
+                onOpenAdvancedNewSession={() => {
+                  if (!activeProjectId) openNewProjectModal();
+                  else setShowNewSession(true);
+                }}
+                events={events}
+                approvals={approvals}
+                composerDraft={composerDraft}
+                streamingText={activeStream?.text || ""}
+                streamingThinking={activeStream?.thinking || ""}
+                claudeMode={claudeMode}
+                codexSandbox={codexSandbox}
+                codexEffort={codexEffort}
+                nativeClaudeInstalled={nativeClaudeInstalled}
+                nativeAgyInstalled={nativeAgyInstalled}
+                nativeCodexInstalled={nativeCodexInstalled}
+                opencodeAvailable={!!daemonInfo?.opencode_available}
+                engines={daemonInfo?.engines}
+                acpInfo={acpInfo}
+                acpLoading={acpLoading}
+                acpError={acpError}
+                onSelectAcpOption={handleSelectAcpOption}
+                onRefreshAcpOptions={() => activeSessionId && probeAcp(activeSessionId)}
+                onUpdateDirectModel={handleUpdateDirectModel}
+                onUpdateClaudeConfig={handleUpdateClaudeConfig}
+                onUpdateCodexConfig={handleUpdateCodexConfig}
+                onOpenClaudeSettings={() => openSettings("engines")}
+                onComposerDraftChange={setComposerDraft}
+                onSendPrompt={handleSendPrompt}
+                onCancelTurn={handleCancelTurn}
+                onResolveApproval={handleResolveApproval}
+                onJumpSession={(id) => handleSelectSession(id)}
+                onOpenSpawn={() => setModalMode("spawn")}
+                onOpenHandoff={() => setModalMode("handoff")}
+                onSwitchTerminal={() => {
+                  void handleOpenTerminal();
+                }}
+                onLaunchClaudeTui={handleLaunchClaudeTui}
+                onLaunchAgyTui={handleLaunchAgyTui}
+                onLaunchCodexTui={handleLaunchCodexTui}
+                onCopyNotice={notify}
+              />
+            </div>
+            <div className={isSplit ? "split-right-pane" : centerMode !== "chat" ? "fill" : "hidden"}>
+              {isSplit && (
+                <div className="split-right-bar">
+                  <button
+                    type="button"
+                    className={`split-tab ${splitRightPane === "terminal" ? "active" : ""}`}
+                    onClick={() => {
+                      setTerminalMounted(true);
+                      setSplitRightPane("terminal");
+                    }}
+                  >
+                    <TerminalSquare size={13} /> Terminal
+                  </button>
+                  <button
+                    type="button"
+                    className={`split-tab ${splitRightPane === "preview" ? "active" : ""}`}
+                    onClick={() => {
+                      setPreviewMounted(true);
+                      setSplitRightPane("preview");
+                    }}
+                  >
+                    <Globe size={13} /> Preview
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ marginLeft: "auto", width: 28, height: 28 }}
+                    onClick={() => setSplitMode(false)}
+                    aria-label="Close split view"
+                    title="Exit split view"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+              <div className={terminalVisible ? "fill" : "hidden"}>
+                {terminalMounted && (
+                  <Suspense fallback={null}>
+                    <TerminalPane
+                      session={activeSession}
+                      worktreePath={activeWorktree?.path || null}
+                      theme={resolvedTheme}
+                      engines={daemonInfo?.engines}
+                      opencodeAvailable={!!daemonInfo?.opencode_available}
+                      nativeClaudeInstalled={nativeClaudeInstalled}
+                      nativeAgyInstalled={nativeAgyInstalled}
+                      nativeCodexInstalled={nativeCodexInstalled}
+                      attaching={attachingTui}
+                      onResumeSessionTui={() => {
+                        void handleOpenTerminal();
+                      }}
+                      onOpenClaudeSettings={() => openSettings("engines")}
+                      onOpenEnginesSettings={() => openSettings("engines")}
+                      onRegisterOverlayCloser={registerTermOverlayCloser}
+                      onError={notify}
+                      visible={terminalVisible}
+                      onPtyAttached={(sid, ptyId) => {
+                        setSessions((prev) =>
+                          prev.map((s) => (s.id === sid ? { ...s, pty_id: ptyId } : s))
+                        );
+                      }}
+                    />
+                  </Suspense>
+                )}
+              </div>
+              <div className={previewVisible ? "fill" : "hidden"}>
+                {previewMounted && (
+                  <Suspense fallback={null}>
+                    <PreviewPane
+                      visible={previewVisible}
+                      onQuoteToAgent={handleQuoteToAgent}
+                      onOpenTerminal={() => {
+                        void handleOpenTerminal();
+                      }}
+                      onNotice={notify}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </main>
 
       {/* Right Slide-Over Inspector */}
       <div className="pane-inspector">
-        <DiffFilesPane
-          projectId={activeProjectId}
-          worktree={activeWorktree}
-          boardTick={boardTick}
-          refreshTick={diffRefreshTick}
-          onChangedCount={setChangedFilesCount}
-          onQuoteToAgent={handleQuoteToAgent}
-          onClose={isNarrowInspector ? () => setShowInspector(false) : undefined}
-        />
+        {inspectorMounted && (
+          <Suspense fallback={null}>
+            <DiffFilesPane
+              projectId={activeProjectId}
+              worktree={activeWorktree}
+              boardTick={boardTick}
+              refreshTick={diffRefreshTick}
+              initialOpenFile={paletteOpenFile}
+              requestedTab={inspectorRequestedTab}
+              onChangedCount={setChangedFilesCount}
+              onQuoteToAgent={handleQuoteToAgent}
+              onStartIssueWorktree={handleStartIssueWorktree}
+              onWorktreeChanged={handleWorktreeChanged}
+              onClose={isNarrowInspector ? () => setShowInspector(false) : undefined}
+            />
+          </Suspense>
+        )}
       </div>
 
       {/* Session Actions Bottom Sheet */}
@@ -1682,31 +2059,60 @@ export const App: React.FC = () => {
       )}
 
       {showSettings && (
-        <SettingsModal
-          initialTab={settingsInitialTab}
-          themePref={themePref}
-          onChangeThemePref={setThemePref}
-          pkgDoneTick={pkgDoneTick}
-          onClose={() => setShowSettings(false)}
-          pkgLogs={pkgLogs}
-          onClearPkgLogs={() => setPkgLogs([])}
-          onBridgesChanged={setBridges}
-          onStartNativeClaudeSession={handleStartNativeClaudeSession}
-          onStartOpenCodeSession={handleStartOpenCodeSession}
-          onStartAgySession={handleStartAgySession}
-          onStartCodexSession={handleStartCodexSession}
-          onStartEngineSession={handleStartEngineSession}
-          onOpenEngineTerminal={handleOpenEngineTerminal}
-          otaStatus={otaStatus}
-          otaCheck={otaCheck}
-          otaProgress={otaProgress}
-          onOtaStatusChange={setOtaStatus}
-          onOtaCheckChange={(c) => {
-            setOtaCheck(c);
-            setOtaBannerDismissed(false);
-          }}
-          onOtaNotify={notify}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            initialTab={settingsInitialTab}
+            themePref={themePref}
+            onChangeThemePref={setThemePref}
+            pkgDoneTick={pkgDoneTick}
+            onClose={() => setShowSettings(false)}
+            pkgLogs={pkgLogs}
+            onClearPkgLogs={() => setPkgLogs([])}
+            onBridgesChanged={setBridges}
+            onStartNativeClaudeSession={handleStartNativeClaudeSession}
+            onStartOpenCodeSession={handleStartOpenCodeSession}
+            onStartAgySession={handleStartAgySession}
+            onStartCodexSession={handleStartCodexSession}
+            onStartEngineSession={handleStartEngineSession}
+            onOpenEngineTerminal={handleOpenEngineTerminal}
+            otaStatus={otaStatus}
+            otaCheck={otaCheck}
+            otaProgress={otaProgress}
+            onOtaStatusChange={setOtaStatus}
+            onOtaCheckChange={(c) => {
+              setOtaCheck(c);
+              setOtaBannerDismissed(false);
+            }}
+            onOtaNotify={notify}
+          />
+        </Suspense>
+      )}
+
+      {showPalette && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={showPalette}
+            projects={projects}
+            sessions={sessions}
+            files={worktreeFiles}
+            canSplit={!isCompact}
+            splitMode={isSplit}
+            onClose={() => setShowPalette(false)}
+            onNewChat={handleNewChat}
+            onSelectProject={setActiveProjectId}
+            onSelectSession={(s) => handleSelectSession(s)}
+            onOpenFile={handleOpenPaletteFile}
+            onOpenTerminal={() => {
+              void handleOpenTerminal();
+            }}
+            onOpenPreview={handleOpenPreview}
+            onToggleSplit={handleToggleSplit}
+            onOpenHandoff={() => setModalMode("handoff")}
+            onOpenSpawn={() => setModalMode("spawn")}
+            onOpenSettings={() => openSettings("engines")}
+            onToggleTheme={handleToggleTheme}
+          />
+        </Suspense>
       )}
 
       {toast && <div className="toast">{toast}</div>}

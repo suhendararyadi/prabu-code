@@ -249,4 +249,43 @@ impl AppState {
         }
         false
     }
+
+    pub fn active_turn_count(&self) -> usize {
+        self.active_cancels.lock().unwrap().len()
+    }
+}
+
+pub const SETTING_PERMISSION_PROFILE: &str = "permission_profile";
+
+pub fn normalize_permission_profile(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ask" => "ask",
+        "full_auto" | "full-auto" | "full" => "full_auto",
+        _ => "workspace",
+    }
+}
+
+pub fn default_claude_mode_for_profile(profile: &str, session_auto_approve: bool) -> &'static str {
+    if session_auto_approve {
+        return "bypassPermissions";
+    }
+    match normalize_permission_profile(profile) {
+        "ask" => "default",
+        "full_auto" => "bypassPermissions",
+        _ => "acceptEdits",
+    }
+}
+
+pub fn default_codex_sandbox_for_profile(
+    profile: &str,
+    session_auto_approve: bool,
+) -> &'static str {
+    if session_auto_approve {
+        return "danger-full-access";
+    }
+    match normalize_permission_profile(profile) {
+        "ask" => "read-only",
+        "full_auto" => "danger-full-access",
+        _ => "workspace-write",
+    }
 }

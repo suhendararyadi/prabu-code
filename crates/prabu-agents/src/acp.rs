@@ -7,10 +7,44 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{watch, Mutex};
+
+const DEFAULT_MAX_ACP_CONNS: usize = 3;
+const DEFAULT_ACP_IDLE_TTL: Duration = Duration::from_secs(600);
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+async fn terminate_acp_child(child: &mut Child) {
+    if let Some(pid) = child.id() {
+        if pid > 0 {
+            let pgid = -(pid as libc::pid_t);
+            unsafe {
+                let _ = libc::kill(pgid, libc::SIGTERM);
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            unsafe {
+                let _ = libc::kill(pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill().await;
+}
+
+#[cfg(not(unix))]
+async fn terminate_acp_child(child: &mut Child) {
+    let _ = child.kill().await;
+}
 
 fn default_acp_command_for_provider(provider: &str) -> &'static str {
     match provider.to_ascii_lowercase().as_str() {
@@ -109,17 +143,115 @@ impl AcpConnection {
     }
 }
 
+#[derive(Clone)]
+struct AcpPoolEntry {
+    conn: Arc<Mutex<AcpConnection>>,
+    in_flight: Arc<AtomicBool>,
+    last_used_ms: Arc<AtomicU64>,
+}
+
+impl AcpPoolEntry {
+    fn new(conn: Arc<Mutex<AcpConnection>>) -> Self {
+        Self {
+            conn,
+            in_flight: Arc::new(AtomicBool::new(false)),
+            last_used_ms: Arc::new(AtomicU64::new(now_millis())),
+        }
+    }
+
+    fn acquire_guard(&self) -> InFlightGuard {
+        self.in_flight.store(true, Ordering::SeqCst);
+        self.last_used_ms.store(now_millis(), Ordering::SeqCst);
+        InFlightGuard {
+            in_flight: self.in_flight.clone(),
+            last_used_ms: self.last_used_ms.clone(),
+        }
+    }
+}
+
+struct InFlightGuard {
+    in_flight: Arc<AtomicBool>,
+    last_used_ms: Arc<AtomicU64>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.last_used_ms.store(now_millis(), Ordering::SeqCst);
+        self.in_flight.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Manages persistent ACP v1 stdio child processes keyed by Prabu session ID.
 /// Holds the map mutex only for lookup/insert so parallel workers never block each other.
-#[derive(Clone, Default)]
+/// Enforces an LRU idle pool cap and idle TTL reaper to prevent Android LMK pressure.
+#[derive(Clone)]
 pub struct AcpManager {
-    conns: Arc<Mutex<HashMap<String, Arc<Mutex<AcpConnection>>>>>,
+    conns: Arc<Mutex<HashMap<String, AcpPoolEntry>>>,
+    max_conns: usize,
+    idle_ttl: Duration,
+}
+
+impl Default for AcpManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AcpManager {
     pub fn new() -> Self {
+        Self::with_limits(DEFAULT_MAX_ACP_CONNS, DEFAULT_ACP_IDLE_TTL)
+    }
+
+    pub fn with_limits(max_conns: usize, idle_ttl: Duration) -> Self {
         Self {
             conns: Arc::new(Mutex::new(HashMap::new())),
+            max_conns: max_conns.max(1),
+            idle_ttl,
+        }
+    }
+
+    pub async fn pool_len(&self) -> usize {
+        self.conns.lock().await.len()
+    }
+
+    pub async fn has_session(&self, session_id: &str) -> bool {
+        self.conns.lock().await.contains_key(session_id)
+    }
+
+    pub async fn reap_idle(&self) -> usize {
+        let now = now_millis();
+        let ttl_ms = self.idle_ttl.as_millis() as u64;
+        let evicted: Vec<AcpPoolEntry> = {
+            let mut map = self.conns.lock().await;
+            let stale_keys: Vec<String> = map
+                .iter()
+                .filter(|(_, entry)| {
+                    !entry.in_flight.load(Ordering::SeqCst)
+                        && now.saturating_sub(entry.last_used_ms.load(Ordering::SeqCst)) >= ttl_ms
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            stale_keys
+                .into_iter()
+                .filter_map(|k| map.remove(&k))
+                .collect()
+        };
+        let count = evicted.len();
+        for entry in evicted {
+            let mut conn = entry.conn.lock().await;
+            terminate_acp_child(&mut conn.child).await;
+        }
+        count
+    }
+
+    pub async fn close_all(&self) {
+        let all: Vec<AcpPoolEntry> = {
+            let mut map = self.conns.lock().await;
+            map.drain().map(|(_, v)| v).collect()
+        };
+        for entry in all {
+            let mut conn = entry.conn.lock().await;
+            terminate_acp_child(&mut conn.child).await;
         }
     }
 
@@ -129,10 +261,11 @@ impl AcpManager {
         executor: Arc<dyn ToolExecutor>,
         cancel: watch::Receiver<bool>,
     ) -> Result<AcpSessionInfo> {
-        let conn_arc = self
+        let entry = self
             .get_or_spawn_conn(req, None, executor, cancel)
             .await?;
-        let conn = conn_arc.lock().await;
+        let _guard = entry.acquire_guard();
+        let conn = entry.conn.lock().await;
         Ok(conn.info.clone())
     }
 
@@ -142,13 +275,14 @@ impl AcpManager {
         config_id: &str,
         value: &str,
     ) -> Result<AcpSessionInfo> {
-        let conn_arc = {
+        let entry = {
             let map = self.conns.lock().await;
             map.get(session_id)
                 .cloned()
                 .ok_or_else(|| anyhow!("ACP session `{session_id}` is not connected"))?
         };
-        let mut conn = conn_arc.lock().await;
+        let _guard = entry.acquire_guard();
+        let mut conn = entry.conn.lock().await;
         let (_tx, mut dummy_cancel) = watch::channel(false);
         let noop_exec: Arc<dyn ToolExecutor> = Arc::new(NoopExecutor);
         apply_option_on_conn(
@@ -173,13 +307,14 @@ impl AcpManager {
     ) -> Result<()> {
         let _ = events.send(AgentStreamEvent::Status(SessionStatus::Working));
 
-        let conn_arc = self
+        let entry = self
             .get_or_spawn_conn(req, Some(events.clone()), executor.clone(), cancel.clone())
             .await?;
+        let _guard = entry.acquire_guard();
 
         let mut fatal_drop = false;
         let result = {
-            let mut conn = conn_arc.lock().await;
+            let mut conn = entry.conn.lock().await;
             if let Ok(mut sink) = conn.stderr_sink.lock() {
                 *sink = Some(events.clone());
             }
@@ -299,9 +434,9 @@ impl AcpManager {
             let mut map = self.conns.lock().await;
             map.remove(session_id)
         };
-        if let Some(conn_arc) = removed {
-            let mut conn = conn_arc.lock().await;
-            let _ = conn.child.kill().await;
+        if let Some(entry) = removed {
+            let mut conn = entry.conn.lock().await;
+            terminate_acp_child(&mut conn.child).await;
         }
     }
 
@@ -311,7 +446,7 @@ impl AcpManager {
         events: Option<EventSender>,
         executor: Arc<dyn ToolExecutor>,
         mut cancel: watch::Receiver<bool>,
-    ) -> Result<Arc<Mutex<AcpConnection>>> {
+    ) -> Result<AcpPoolEntry> {
         let default_cmd = if req.command.as_deref().unwrap_or("").trim().is_empty() {
             default_acp_command_for_provider(&req.provider).to_string()
         } else {
@@ -324,14 +459,15 @@ impl AcpManager {
             map.get(&req.session_id).cloned()
         };
 
-        if let Some(conn_arc) = existing {
+        if let Some(entry) = existing {
+            entry.last_used_ms.store(now_millis(), Ordering::SeqCst);
             let reusable = {
-                let mut conn = conn_arc.lock().await;
+                let mut conn = entry.conn.lock().await;
                 conn.command_key == command_key
                     && conn.child.try_wait().ok().flatten().is_none()
             };
             if reusable {
-                return Ok(conn_arc);
+                return Ok(entry);
             }
             self.close_session(&req.session_id).await;
         }
@@ -351,6 +487,8 @@ impl AcpManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
 
         for (k, v) in &req.extra_env {
             if !v.is_empty() {
@@ -614,10 +752,28 @@ impl AcpManager {
             }
         }
 
-        let arc = Arc::new(Mutex::new(conn));
-        let mut map = self.conns.lock().await;
-        map.insert(req.session_id.clone(), arc.clone());
-        Ok(arc)
+        let entry = AcpPoolEntry::new(Arc::new(Mutex::new(conn)));
+        let evicted = {
+            let mut map = self.conns.lock().await;
+            let mut to_evict = None;
+            if map.len() >= self.max_conns && !map.contains_key(&req.session_id) {
+                let oldest_idle_key = map
+                    .iter()
+                    .filter(|(_, e)| !e.in_flight.load(Ordering::SeqCst))
+                    .min_by_key(|(_, e)| e.last_used_ms.load(Ordering::SeqCst))
+                    .map(|(k, _)| k.clone());
+                if let Some(key) = oldest_idle_key {
+                    to_evict = map.remove(&key);
+                }
+            }
+            map.insert(req.session_id.clone(), entry.clone());
+            to_evict
+        };
+        if let Some(old_entry) = evicted {
+            let mut old_conn = old_entry.conn.lock().await;
+            terminate_acp_child(&mut old_conn.child).await;
+        }
+        Ok(entry)
     }
 }
 
@@ -1820,5 +1976,88 @@ for line in sys.stdin:
         mgr.close_session("res-2").await;
 
         let _ = std::fs::remove_file(&script_path);
+    }
+
+    fn write_minimal_mock_acp(tag: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("prabu-mock-acp-{tag}-{}.py", uuid::Uuid::new_v4()));
+        let script = r#"#!/usr/bin/env python3
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentInfo":{"name":"mock-pool"}}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"sid-pool","configOptions":[]}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn acp_pool_evicts_oldest_idle_when_at_capacity() {
+        let script = write_minimal_mock_acp("lru");
+        let cmd = format!("python3 {}", script.display());
+        let mgr = AcpManager::with_limits(2, Duration::from_secs(60));
+        let (_ctx, crx) = watch::channel(false);
+
+        mgr.ensure_connected(&base_req("p1", cmd.clone()), Arc::new(DummyExec), crx.clone())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        mgr.ensure_connected(&base_req("p2", cmd.clone()), Arc::new(DummyExec), crx.clone())
+            .await
+            .unwrap();
+        assert_eq!(mgr.pool_len().await, 2);
+
+        // Touch p1 so p2 becomes oldest idle.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        mgr.ensure_connected(&base_req("p1", cmd.clone()), Arc::new(DummyExec), crx.clone())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Inserting p3 should evict p2 (oldest idle), keeping p1 and p3.
+        mgr.ensure_connected(&base_req("p3", cmd), Arc::new(DummyExec), crx)
+            .await
+            .unwrap();
+        assert_eq!(mgr.pool_len().await, 2);
+        assert!(mgr.has_session("p1").await, "p1 should stay (most recently used)");
+        assert!(!mgr.has_session("p2").await, "p2 should be evicted as oldest idle");
+        assert!(mgr.has_session("p3").await, "p3 should be present");
+
+        mgr.close_all().await;
+        let _ = std::fs::remove_file(&script);
+    }
+
+    #[tokio::test]
+    async fn acp_reap_idle_closes_stale_connections() {
+        let script = write_minimal_mock_acp("reap");
+        let cmd = format!("python3 {}", script.display());
+        let mgr = AcpManager::with_limits(3, Duration::from_millis(80));
+        let (_ctx, crx) = watch::channel(false);
+
+        mgr.ensure_connected(&base_req("r1", cmd), Arc::new(DummyExec), crx)
+            .await
+            .unwrap();
+        assert_eq!(mgr.pool_len().await, 1);
+
+        // Not yet expired.
+        assert_eq!(mgr.reap_idle().await, 0);
+        assert_eq!(mgr.pool_len().await, 1);
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(mgr.reap_idle().await, 1);
+        assert_eq!(mgr.pool_len().await, 0);
+
+        let _ = std::fs::remove_file(&script);
     }
 }

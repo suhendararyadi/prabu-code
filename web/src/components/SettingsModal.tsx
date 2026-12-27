@@ -133,6 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [bridgeErr, setBridgeErr] = useState("");
 
   const [maxWorkers, setMaxWorkers] = useState(3);
+  const [permissionProfile, setPermissionProfile] = useState<"ask" | "workspace" | "full_auto">("workspace");
   const [sysMsg, setSysMsg] = useState("");
   const [sysErr, setSysErr] = useState("");
 
@@ -275,6 +276,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setInstalled(cat.installed);
       setBridges(br);
       setMaxWorkers(set.max_workers);
+      if (set.permission_profile) {
+        setPermissionProfile(set.permission_profile);
+      }
       setClaudeStatus(cn);
       setAgyStatus(ag);
       setCodexStatus(cx);
@@ -452,6 +456,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       window.setTimeout(() => setSysMsg(""), 2500);
     } catch (e: unknown) {
       setSysErr(e instanceof Error ? e.message : "Failed updating settings");
+    }
+  };
+
+  const handleSavePermissionProfile = async (profile: "ask" | "workspace" | "full_auto") => {
+    setPermissionProfile(profile);
+    setSysErr("");
+    try {
+      const res = await api.updateSettings({ permission_profile: profile });
+      setPermissionProfile(res.permission_profile);
+      const label =
+        res.permission_profile === "ask"
+          ? "Ask"
+          : res.permission_profile === "full_auto"
+          ? "Full Auto"
+          : "Workspace";
+      setSysMsg(`Default permission profile set to ${label}.`);
+      window.setTimeout(() => setSysMsg(""), 2500);
+    } catch (e: unknown) {
+      setSysErr(e instanceof Error ? e.message : "Failed updating permission profile");
     }
   };
 
@@ -1097,9 +1120,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <div className="engine-card-title">Updates</div>
                     <div className="engine-card-sub">
-                      App v{otaStatus?.app_version || info?.version || "1.1.0"} (build{" "}
-                      {otaStatus?.version_code ?? info?.version_code ?? 12}) · Web UI v
-                      {otaStatus?.web_version || info?.web_version || info?.version || "1.1.0"}
+                      App v{otaStatus?.app_version || info?.version || "1.2.0"} (build{" "}
+                      {otaStatus?.version_code ?? info?.version_code ?? 14}) · Web UI v
+                      {otaStatus?.web_version || info?.web_version || info?.version || "1.2.0"}
                       {otaStatus?.web_is_ota ? " (OTA)" : ""}
                     </div>
                   </div>
@@ -1290,6 +1313,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
               )}
+
+              <div className="engine-card">
+                <div className="secret-head">
+                  <span>Default Permission Profile</span>
+                </div>
+                <div className="segmented-control" role="radiogroup" aria-label="Default permission profile">
+                  {(
+                    [
+                      { id: "ask", label: "Ask" },
+                      { id: "workspace", label: "Workspace" },
+                      { id: "full_auto", label: "Full Auto" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`seg-btn ${permissionProfile === opt.id ? "active" : ""}`}
+                      onClick={() => void handleSavePermissionProfile(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="muted-label">
+                  {permissionProfile === "ask"
+                    ? "Claude asks before edits; Codex defaults to read-only."
+                    : permissionProfile === "full_auto"
+                    ? "New sessions auto-approve tools (bypass permissions / full access)."
+                    : "Balanced default: Claude acceptEdits, Codex workspace-write."}
+                </div>
+              </div>
 
               <div className="engine-card">
                 <div className="secret-head">

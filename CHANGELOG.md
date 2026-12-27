@@ -4,6 +4,33 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-27
+
+### Added
+- **Power Composer**: Slash command palette (`/`), `@file` workspace mention picker with keyboard navigation, image attachments (paste or Android file picker via `WebChromeClient.onShowFileChooser`), and native voice dictation (`RecognizerIntent`) with graceful fallback when unavailable.
+- **Git, PR & Issues Inspector**: Per-file staging/unstaging checkboxes, discard confirmation, branch switcher and creation, Pull/Push/Merge/Delete Worktree controls, offline Conventional Commit message drafting, inline GitHub PR creation, Batch Diff Review queue (`Queue` + `Send Now`), and a GitHub Issues tab with one-tap **Work on Issue** worktree setup.
+- **Lightweight Syntax Highlighting**: Zero-dependency monochrome-balanced code and diff line tokenizer across `MarkdownBody` and `DiffFilesPane`.
+- **Embedded Live Preview & Design Mode**: Auto-discovery of local dev servers (`/proc/net/tcp`, `/proc/net/tcp6`, and PTY URLs), same-origin loopback proxy with CSP/XFO stripping, and a **Design Mode** visual element picker that quotes selectors, computed styles, and HTML directly into chat.
+- **Tablet Split View & Command Palette**: Side-by-side Chat + Terminal/Preview split mode on tablet/desktop viewports (`>= 960px`) without remounting PTY or preview state, plus a global `Ctrl/Cmd+K` **Command Palette** across actions, sessions, projects, and files.
+
+## [1.1.1] - 2026-12-27
+
+### Added
+- **Global Permission Profile** (`Ask` / `Workspace` / `Full Auto`, default `Workspace`) in **Settings → Runtime** and `GET/POST /api/settings` (`permission_profile`), setting safe defaults for new sessions, Claude Code permission modes, and Codex sandbox modes.
+- **Native Android Background Approval Notifications**: IPC channel (`PRABU_ANDROID_IPC=1`) from `prabu-daemon` to `PrabuService` delivers attention alerts and Approve / Deny notification actions (`PendingIntent.getForegroundService` on API 26+) when the app is backgrounded.
+- **Incremental Event Replay**: Added `GET /api/sessions/:id/events?since_seq=<seq>` backed by `DbHandle::list_events_since` for zero-gap WebSocket reconnect recovery.
+
+### Changed & Optimized
+- **Process Hygiene & RAM Guard**: `PtyManager::kill` now terminates full Unix process groups (`SIGTERM` → `SIGKILL`) with `kill_all()` on shutdown; `AcpManager` enforces an LRU pool cap (default 3) and 10-minute idle TTL reaper via lock-free atomic activity tracking.
+- **Event-Driven Orchestrator**: Replaced 120ms SQLite polling in `wait_for_sessions` with broadcast-driven `tokio::select!` (`SessionUpdated`) plus a 2s safety tick.
+- **Smart Dynamic WakeLock & Resilient Supervisor**: `PrabuService` acquires `PARTIAL_WAKE_LOCK` only while turns or PTYs are active (releasing 30s after idle, 30m safety timeout) and resets restart backoff after 60s of healthy uptime.
+- **WebSocket & Rendering Performance**: Persistent global `/ws/events` connection (never disconnects on session switch) with exponential backoff (`500ms → 5s`), `requestAnimationFrame` delta batching, code-split `TerminalPane` (deferred mount) and `SettingsModal` via `React.lazy`, memoized `MarkdownBody` & `AssistantMessageBubble`, and long-line parser guards.
+
+### Security
+- **Loopback-Only Cleartext HTTP**: Replaced global `usesCleartextTraffic="true"` with `android/res/xml/network_security_config.xml` permitting cleartext strictly for `127.0.0.1` and `localhost`.
+- **Safe Codex Default**: Changed default/fallback Codex sandbox mode from `danger-full-access` to `workspace-write`.
+- **Secret Hygiene**: Applied `chmod 0600` + RAII deletion (`TempFileGuard`) on Claude CLI `prabu-mcp-<sid>.json` temp files and stripped `?token=` from browser/WebView URLs after session auth.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

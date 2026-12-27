@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import ReactMarkdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
+import { highlightCodeLine } from "../utils/syntax";
 
 interface MarkdownBodyProps {
   text: string;
@@ -24,23 +25,35 @@ export function normalizeStreamingMarkdown(raw: string): string {
   const cleaned = stripAnsi(raw);
   const lines = cleaned.split("\n");
   let openFence: string | null = null;
+  let patched = false;
 
-  for (const line of lines) {
-    const m = line.match(/^\s{0,3}(`{3,}|~{3,})/);
-    if (!m) continue;
-    const marker = m[1];
-    if (!openFence) {
-      openFence = marker;
-    } else if (
-      marker[0] === openFence[0] &&
-      marker.length >= openFence.length &&
-      /^\s{0,3}(`{3,}|~{3,})\s*$/.test(line)
-    ) {
-      openFence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.length <= 8000) {
+      const m = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (m) {
+        const marker = m[1];
+        if (!openFence) {
+          openFence = marker;
+        } else if (
+          marker[0] === openFence[0] &&
+          marker.length >= openFence.length &&
+          /^\s{0,3}(`{3,}|~{3,})\s*$/.test(line)
+        ) {
+          openFence = null;
+        }
+        continue;
+      }
+    }
+    // Guard remark-gfm link parser against pathological long lines with unbalanced '['.
+    if (!openFence && line.length > 2000 && line.includes("[") && !line.includes("](")) {
+      lines[i] = line.replace(/\[/g, "\\[");
+      patched = true;
     }
   }
 
-  return openFence ? `${cleaned}\n${openFence}` : cleaned;
+  const body = patched ? lines.join("\n") : cleaned;
+  return openFence ? `${body}\n${openFence}` : body;
 }
 
 export function isDiffText(lang: string, code: string): boolean {
@@ -82,6 +95,34 @@ export const DiffLines: React.FC<{ code: string }> = ({ code }) => {
   );
 };
 
+const HighlightedCode: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const lines = code.split("\n");
+  if (lines.length > 300) {
+    return <>{code}</>;
+  }
+  return (
+    <>
+      {lines.map((line, i) => {
+        const toks = highlightCodeLine(line, lang);
+        return (
+          <React.Fragment key={i}>
+            {toks.map((t, j) =>
+              t.kind === "plain" ? (
+                t.text
+              ) : (
+                <span key={j} className={`tok-${t.kind}`}>
+                  {t.text}
+                </span>
+              )
+            )}
+            {i < lines.length - 1 ? "\n" : null}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+};
+
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
   const [copied, setCopied] = useState(false);
   const diffMode = isDiffText(lang, code);
@@ -106,7 +147,13 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
         </button>
       </div>
       <pre className="md-code-pre">
-        <code>{diffMode ? <DiffLines code={code} /> : code}</code>
+        <code>
+          {diffMode ? (
+            <DiffLines code={code} />
+          ) : (
+            <HighlightedCode lang={lang} code={code} />
+          )}
+        </code>
       </pre>
     </div>
   );
@@ -186,7 +233,7 @@ const mdComponents: Components = {
   },
 };
 
-export const MarkdownBody: React.FC<MarkdownBodyProps> = ({ text }) => {
+export const MarkdownBody: React.FC<MarkdownBodyProps> = React.memo(({ text }) => {
   const normalized = useMemo(() => normalizeStreamingMarkdown(text), [text]);
   return (
     <div className="md-body">
@@ -195,4 +242,5 @@ export const MarkdownBody: React.FC<MarkdownBodyProps> = ({ text }) => {
       </ReactMarkdown>
     </div>
   );
-};
+});
+MarkdownBody.displayName = "MarkdownBody";

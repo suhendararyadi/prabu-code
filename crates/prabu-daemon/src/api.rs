@@ -2,11 +2,12 @@ use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
 use crate::state::{AppState, WsBroadcast, KNOWN_SECRET_KEYS};
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
@@ -31,6 +32,7 @@ struct TokenQuery {
     file: Option<String>,
     path: Option<String>,
     q: Option<String>,
+    since_seq: Option<i64>,
 }
 
 fn check_auth(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) -> Result<(), Response> {
@@ -77,6 +79,27 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/worktrees/:id/diff", get(git_diff))
         .route("/api/worktrees/:id/commit", post(git_commit))
         .route("/api/worktrees/:id/merge", post(git_merge))
+        .route("/api/worktrees/:id/stage", post(git_stage))
+        .route("/api/worktrees/:id/unstage", post(git_unstage))
+        .route("/api/worktrees/:id/discard", post(git_discard))
+        .route("/api/worktrees/:id/branches", get(git_branches))
+        .route("/api/worktrees/:id/checkout", post(git_checkout))
+        .route("/api/worktrees/:id/pull", post(git_pull))
+        .route("/api/worktrees/:id/push", post(git_push))
+        .route("/api/worktrees/:id/draft-commit", post(git_draft_commit))
+        .route("/api/worktrees/:id/github/issues", get(github_issues_handler))
+        .route("/api/worktrees/:id/github/pr", post(github_create_pr_handler))
+        // Attachments (screenshots/images for Power Composer)
+        .route(
+            "/api/attachments",
+            post(upload_attachment_handler).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/api/attachments/:name", get(get_attachment_handler))
+        // Embedded Live Preview & Design Mode proxy
+        .route("/api/preview/servers", get(list_preview_servers_handler))
+        .route("/api/preview/proxy/:port", any(preview_proxy_root_handler))
+        .route("/api/preview/proxy/:port/", any(preview_proxy_root_handler))
+        .route("/api/preview/proxy/:port/*rest", any(preview_proxy_path_handler))
         // Sessions & Multi-Agent Orchestration
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/wait", post(wait_sessions))
@@ -542,6 +565,8 @@ struct CommitBody {
     message: String,
     #[serde(default)]
     files: Option<Vec<String>>,
+    #[serde(default)]
+    staged_only: bool,
 }
 
 async fn git_commit(
@@ -557,10 +582,493 @@ async fn git_commit(
     let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "worktree not found");
     };
-    match git::stage_and_commit(std::path::Path::new(&wt.path), &body.message, body.files) {
+    match git::commit_changes(
+        std::path::Path::new(&wt.path),
+        &body.message,
+        body.files,
+        body.staged_only,
+    ) {
         Ok(out) => Json(json!({ "ok": true, "output": out })).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
+}
+
+#[derive(Deserialize)]
+struct GitPathBody {
+    path: String,
+}
+
+async fn git_stage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+    Json(body): Json<GitPathBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    match git::stage_file(std::path::Path::new(&wt.path), &body.path) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn git_unstage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+    Json(body): Json<GitPathBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    match git::unstage_file(std::path::Path::new(&wt.path), &body.path) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn git_discard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+    Json(body): Json<GitPathBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    match git::discard_file(std::path::Path::new(&wt.path), &body.path) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn git_branches(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    let wt_path = std::path::Path::new(&wt.path);
+    let current = git::current_branch(wt_path).unwrap_or_else(|_| wt.branch.clone());
+    match git::list_branches(wt_path) {
+        Ok(branches) => Json(json!({ "current": current, "branches": branches })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct CheckoutBody {
+    branch: String,
+    #[serde(default)]
+    create: bool,
+}
+
+async fn git_checkout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+    Json(body): Json<CheckoutBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id.clone()).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    let branch_trimmed = body.branch.trim().to_string();
+    match git::checkout_branch(std::path::Path::new(&wt.path), &branch_trimmed, body.create) {
+        Ok(out) => {
+            let updated = state
+                .db
+                .update_worktree_branch(wt_id, branch_trimmed.clone())
+                .await
+                .ok()
+                .flatten();
+            Json(json!({ "ok": true, "branch": branch_trimmed, "worktree": updated, "output": out }))
+                .into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn git_pull(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    match git::pull_branch(std::path::Path::new(&wt.path)) {
+        Ok(out) => Json(json!({ "ok": true, "output": out })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct PushBody {
+    #[serde(default)]
+    set_upstream: bool,
+}
+
+async fn git_push(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+    body: Option<Json<PushBody>>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    let set_upstream = body.map(|b| b.set_upstream).unwrap_or(false);
+    match git::push_branch(std::path::Path::new(&wt.path), set_upstream) {
+        Ok(out) => Json(json!({ "ok": true, "output": out })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn git_draft_commit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    match crate::github::draft_commit_message(std::path::Path::new(&wt.path)) {
+        Ok(message) => Json(json!({ "message": message })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn github_issues_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    let env = state.child_env(None).await;
+    let val = crate::github::list_github_issues(
+        std::path::Path::new(&wt.path),
+        &state.prefix_dir,
+        &env,
+    )
+    .await;
+    Json(val).into_response()
+}
+
+#[derive(Deserialize)]
+struct CreatePrBody {
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    base: Option<String>,
+    #[serde(default)]
+    draft: bool,
+}
+
+async fn github_create_pr_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+    Json(body): Json<CreatePrBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    let env = state.child_env(None).await;
+    match crate::github::create_github_pr(
+        std::path::Path::new(&wt.path),
+        &state.prefix_dir,
+        &env,
+        &body.title,
+        &body.body,
+        body.base.as_deref(),
+        body.draft,
+    )
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+// ---- Image Attachments ----
+
+const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct UploadAttachmentBody {
+    filename: String,
+    mime_type: String,
+    data_base64: String,
+}
+
+fn allowed_image_ext(filename: &str, mime: &str) -> Option<(&'static str, &'static str)> {
+    let low_mime = mime.trim().to_ascii_lowercase();
+    let ext = std::path::Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match (low_mime.as_str(), ext.as_str()) {
+        ("image/png", _) | (_, "png") => Some(("png", "image/png")),
+        ("image/jpeg", _) | ("image/jpg", _) | (_, "jpg") | (_, "jpeg") => {
+            Some(("jpg", "image/jpeg"))
+        }
+        ("image/webp", _) | (_, "webp") => Some(("webp", "image/webp")),
+        ("image/gif", _) | (_, "gif") => Some(("gif", "image/gif")),
+        _ => None,
+    }
+}
+
+fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
+        .collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    if clean.len() % 4 != 0 {
+        return Err("invalid base64 length".into());
+    }
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0]).ok_or_else(|| "invalid base64 char".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "invalid base64 char".to_string())?;
+        let pad_c = chunk[2] == b'=';
+        let pad_d = chunk[3] == b'=';
+        let c = if pad_c {
+            0
+        } else {
+            val(chunk[2]).ok_or_else(|| "invalid base64 char".to_string())?
+        };
+        let d = if pad_d {
+            0
+        } else {
+            val(chunk[3]).ok_or_else(|| "invalid base64 char".to_string())?
+        };
+        out.push((a << 2) | (b >> 4));
+        if !pad_c {
+            out.push((b << 4) | (c >> 2));
+        }
+        if !pad_d {
+            out.push((c << 6) | d);
+        }
+    }
+    Ok(out)
+}
+
+fn is_safe_attachment_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+}
+
+async fn upload_attachment_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<UploadAttachmentBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some((ext, canonical_mime)) = allowed_image_ext(&body.filename, &body.mime_type) else {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "only png, jpg, webp, and gif image attachments are supported",
+        );
+    };
+    let raw_b64 = body
+        .data_base64
+        .split_once(",")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&body.data_base64);
+    let bytes = match decode_base64_std(raw_b64) {
+        Ok(b) => b,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("invalid image data: {e}")),
+    };
+    if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
+        return err_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "attachment must be between 1 byte and 10 MiB",
+        );
+    }
+
+    let dir = state.data_dir.join("attachments");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let id = Uuid::new_v4().to_string();
+    let file_name = format!("{id}.{ext}");
+    let target = dir.join(&file_name);
+    if let Err(e) = std::fs::write(&target, &bytes) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "file_name": file_name,
+            "path": target.to_string_lossy(),
+            "url": format!("/api/attachments/{file_name}"),
+            "mime_type": canonical_mime,
+            "size": bytes.len(),
+        })),
+    )
+        .into_response()
+}
+
+async fn get_attachment_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    if !is_safe_attachment_name(&name) {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid attachment filename");
+    }
+    let Some((_, mime)) = allowed_image_ext(&name, "") else {
+        return err_resp(StatusCode::BAD_REQUEST, "unsupported attachment type");
+    };
+    let target = state.data_dir.join("attachments").join(&name);
+    let Ok(bytes) = std::fs::read(&target) else {
+        return err_resp(StatusCode::NOT_FOUND, "attachment not found");
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "response build error"))
+}
+
+// ---- Embedded Live Preview & Design Mode Proxy ----
+
+async fn list_preview_servers_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let daemon_port = crate::preview::parse_daemon_port(&state.daemon_url);
+    let mut snaps = Vec::new();
+    for info in state.pty.list() {
+        if let Ok(raw) = state.pty.snapshot(&info.id) {
+            let tail_start = raw.len().saturating_sub(8192);
+            let txt = String::from_utf8_lossy(&raw[tail_start..]).to_string();
+            snaps.push((info.id, txt));
+        }
+    }
+    Json(crate::preview::discover_local_servers(daemon_port, &snaps)).into_response()
+}
+
+async fn preview_proxy_root_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(port): AxumPath<u16>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let daemon_port = crate::preview::parse_daemon_port(&state.daemon_url);
+    crate::preview::proxy_preview_request(port, daemon_port, "", uri.query(), method, &headers, body)
+        .await
+}
+
+async fn preview_proxy_path_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath((port, rest)): AxumPath<(u16, String)>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let daemon_port = crate::preview::parse_daemon_port(&state.daemon_url);
+    crate::preview::proxy_preview_request(
+        port,
+        daemon_port,
+        &rest,
+        uri.query(),
+        method,
+        &headers,
+        body,
+    )
+    .await
 }
 
 async fn git_merge(
@@ -702,7 +1210,7 @@ struct CreateSessionBody {
     #[serde(default)]
     command: Option<String>,
     #[serde(default)]
-    auto_approve: bool,
+    auto_approve: Option<bool>,
 }
 
 async fn create_session(
@@ -722,6 +1230,16 @@ async fn create_session(
         },
     };
     let kind = AgentKind::parse(&body.agent_kind);
+    let profile = state
+        .db
+        .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let auto_approve = body
+        .auto_approve
+        .unwrap_or_else(|| crate::state::normalize_permission_profile(&profile) == "full_auto");
     let now = Utc::now();
     let session = Session {
         id: Uuid::new_v4().to_string(),
@@ -747,7 +1265,7 @@ async fn create_session(
             .or_else(|| kind.default_command().map(String::from)),
         status: SessionStatus::Idle,
         unread: false,
-        auto_approve: body.auto_approve,
+        auto_approve,
         pty_id: None,
         created_at: now,
         updated_at: now,
@@ -836,7 +1354,12 @@ async fn list_events(
         return r;
     }
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
-    match state.db.list_events(id, limit).await {
+    let res = if let Some(since_seq) = q.since_seq {
+        state.db.list_events_since(id, since_seq, limit).await
+    } else {
+        state.db.list_events(id, limit).await
+    };
+    match res {
         Ok(list) => Json(list).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -1200,20 +1723,26 @@ async fn get_claude_config_handler(
     let Some(sess) = state.db.get_session(id.clone()).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "session not found");
     };
-    let stored_mode = state
+    let stored_mode = match state
         .db
         .get_setting(format!("claude_mode:{id}"))
         .await
         .ok()
         .flatten()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            if sess.auto_approve {
-                "bypassPermissions".into()
-            } else {
-                "acceptEdits".into()
-            }
-        });
+    {
+        Some(v) => v,
+        None => {
+            let profile = state
+                .db
+                .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            crate::state::default_claude_mode_for_profile(&profile, sess.auto_approve).into()
+        }
+    };
     let claude_session_id = state
         .db
         .get_setting(format!("claude_sid:{id}"))
@@ -1237,17 +1766,29 @@ async fn get_codex_config_handler(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    if state.db.get_session(id.clone()).await.ok().flatten().is_none() {
+    let Some(sess) = state.db.get_session(id.clone()).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "session not found");
-    }
-    let sandbox_mode = state
+    };
+    let sandbox_mode = match state
         .db
         .get_setting(format!("codex_sandbox:{id}"))
         .await
         .ok()
         .flatten()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "danger-full-access".into());
+    {
+        Some(v) => v,
+        None => {
+            let profile = state
+                .db
+                .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            crate::state::default_codex_sandbox_for_profile(&profile, sess.auto_approve).into()
+        }
+    };
     let reasoning_effort = state
         .db
         .get_setting(format!("codex_effort:{id}"))
@@ -1963,10 +2504,19 @@ async fn get_settings(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let permission_profile = state
+        .db
+        .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
+        .await
+        .ok()
+        .flatten()
+        .map(|s| crate::state::normalize_permission_profile(&s))
+        .unwrap_or("workspace");
     Json(json!({
         "max_workers": max_workers,
         "default_provider": default_provider,
-        "default_model": default_model
+        "default_model": default_model,
+        "permission_profile": permission_profile
     }))
     .into_response()
 }
@@ -1976,6 +2526,7 @@ struct UpdateSettingsBody {
     max_workers: Option<usize>,
     default_provider: Option<String>,
     default_model: Option<String>,
+    permission_profile: Option<String>,
 }
 
 async fn update_settings(
@@ -1999,6 +2550,16 @@ async fn update_settings(
     }
     if let Some(m) = body.default_model {
         let _ = state.db.set_setting("default_model".into(), m).await;
+    }
+    if let Some(prof) = body.permission_profile {
+        let normalized = crate::state::normalize_permission_profile(&prof);
+        let _ = state
+            .db
+            .set_setting(
+                crate::state::SETTING_PERMISSION_PROFILE.into(),
+                normalized.into(),
+            )
+            .await;
     }
     get_settings(State(state), headers, Query(q)).await
 }

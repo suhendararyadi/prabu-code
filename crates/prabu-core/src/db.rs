@@ -248,6 +248,28 @@ impl DbHandle {
         .await
     }
 
+    pub async fn update_worktree_branch(
+        &self,
+        id: String,
+        branch: String,
+    ) -> Result<Option<Worktree>> {
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE worktrees SET branch = ?1 WHERE id = ?2",
+                params![branch, id],
+            )?;
+            conn.query_row(
+                "SELECT id, project_id, name, path, branch, is_main, created_at
+                 FROM worktrees WHERE id = ?1",
+                params![id],
+                map_worktree,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+        .await
+    }
+
     // ---- Sessions ----
 
     pub async fn insert_session(&self, s: Session) -> Result<Session> {
@@ -490,6 +512,39 @@ impl DbHandle {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.reverse();
+            Ok(rows)
+        })
+        .await
+    }
+
+    pub async fn list_events_since(
+        &self,
+        session_id: String,
+        since_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<CanonicalEvent>> {
+        self.run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, seq, payload_json, created_at
+                 FROM events WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+            )?;
+            let rows = stmt
+                .query_map(params![session_id, since_seq, limit as i64], |row| {
+                    let payload_str: String = row.get(3)?;
+                    let payload: CanonicalEventKind = serde_json::from_str(&payload_str)
+                        .unwrap_or(CanonicalEventKind::SystemNotice {
+                            level: "error".into(),
+                            text: format!("corrupt event payload: {payload_str}"),
+                        });
+                    Ok(CanonicalEvent {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        seq: row.get(2)?,
+                        payload,
+                        created_at: parse_dt(&row.get::<_, String>(4)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })
         .await

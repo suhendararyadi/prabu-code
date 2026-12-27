@@ -364,6 +364,15 @@ impl PtyManager {
             .collect()
     }
 
+    pub fn active_count(&self) -> usize {
+        self.instances
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|i| i.info.lock().unwrap().alive)
+            .count()
+    }
+
     pub fn kill(&self, id: &str) -> Result<()> {
         let inst = self
             .instances
@@ -371,10 +380,28 @@ impl PtyManager {
             .unwrap()
             .remove(id)
             .ok_or_else(|| anyhow!("pty {id} not found"))?;
+        Self::terminate_instance(&inst);
+        Ok(())
+    }
+
+    pub fn kill_all(&self) {
+        let all: Vec<Arc<PtyInstance>> = {
+            let mut map = self.instances.lock().unwrap();
+            map.drain().map(|(_, v)| v).collect()
+        };
+        for inst in all {
+            Self::terminate_instance(&inst);
+        }
+    }
+
+    fn terminate_instance(inst: &Arc<PtyInstance>) {
+        let pid = inst.child.lock().ok().map(|c| c.id());
+        if let Some(pid) = pid {
+            terminate_process_group(pid);
+        }
         if let Ok(mut child) = inst.child.lock() {
             let _ = child.kill();
         }
-        Ok(())
     }
 
     fn get_instance(&self, id: &str) -> Result<Arc<PtyInstance>> {
@@ -386,6 +413,24 @@ impl PtyManager {
             .ok_or_else(|| anyhow!("pty {id} not found"))
     }
 }
+
+#[cfg(unix)]
+fn terminate_process_group(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let pgid = -(pid as libc::pid_t);
+    unsafe {
+        let _ = libc::kill(pgid, libc::SIGTERM);
+    }
+    thread::sleep(std::time::Duration::from_millis(60));
+    unsafe {
+        let _ = libc::kill(pgid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn terminate_process_group(_pid: u32) {}
 
 #[cfg(test)]
 mod tests {
@@ -431,5 +476,60 @@ mod tests {
         }
         assert!(ok, "expected hello-pty output and OSC 7501 Working status");
         let _ = mgr.kill("test-pty-1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_terminates_process_group_grandchildren() {
+        let mgr = PtyManager::new();
+        let args = vec![
+            "-c".to_string(),
+            "sleep 30 & echo CHILD_PID=$!; wait".to_string(),
+        ];
+        mgr.spawn(
+            "test-pgid-1".into(),
+            "/bin/sh",
+            &args,
+            Path::new("/tmp"),
+            &[],
+            24,
+            80,
+        )
+        .unwrap();
+        assert_eq!(mgr.active_count(), 1);
+
+        let mut child_pid: Option<libc::pid_t> = None;
+        for _ in 0..40 {
+            let snap = mgr.snapshot("test-pgid-1").unwrap();
+            let text = String::from_utf8_lossy(&snap);
+            if let Some(pos) = text.find("CHILD_PID=") {
+                let digits: String = text[pos + 10..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(p) = digits.parse::<libc::pid_t>() {
+                    if p > 0 {
+                        child_pid = Some(p);
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let pid = child_pid.expect("expected grandchild pid from PTY output");
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "grandchild should be alive before kill");
+
+        mgr.kill("test-pgid-1").unwrap();
+        assert_eq!(mgr.active_count(), 0);
+
+        let mut gone = false;
+        for _ in 0..30 {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(gone, "grandchild pid {pid} should be terminated with its process group");
     }
 }

@@ -182,6 +182,64 @@ mod tests {
     }
 
     #[test]
+    fn git_stage_unstage_discard_and_branch_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        git::init_repo(&repo).unwrap();
+        Command::new("git")
+            .args(["config", "user.email", "test@prabu.dev"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.name", "Prabu Test"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        std::fs::write(repo.join("a.txt"), "base-a\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "base-b\n").unwrap();
+        git::stage_and_commit(&repo, "init", None).unwrap();
+
+        // Modify tracked a.txt & b.txt, create untracked c.txt
+        std::fs::write(repo.join("a.txt"), "mod-a\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "mod-b\n").unwrap();
+        std::fs::write(repo.join("c.txt"), "new-c\n").unwrap();
+
+        git::stage_file(&repo, "a.txt").unwrap();
+        let st = git::status_files(&repo).unwrap();
+        assert!(st.iter().any(|f| f.path == "a.txt" && f.staged));
+        assert!(st.iter().any(|f| f.path == "b.txt" && !f.staged));
+
+        // Unstage a.txt
+        git::unstage_file(&repo, "a.txt").unwrap();
+        let st2 = git::status_files(&repo).unwrap();
+        assert!(st2.iter().any(|f| f.path == "a.txt" && !f.staged));
+
+        // Discard tracked b.txt and untracked c.txt
+        git::discard_file(&repo, "b.txt").unwrap();
+        git::discard_file(&repo, "c.txt").unwrap();
+        assert_eq!(std::fs::read_to_string(repo.join("b.txt")).unwrap(), "base-b\n");
+        assert!(!repo.join("c.txt").exists());
+
+        // Stage a.txt and commit staged_only
+        git::stage_file(&repo, "a.txt").unwrap();
+        std::fs::write(repo.join("d.txt"), "untracked-d\n").unwrap();
+        git::commit_changes(&repo, "feat: update a", None, true).unwrap();
+        let st3 = git::status_files(&repo).unwrap();
+        assert_eq!(st3.len(), 1);
+        assert_eq!(st3[0].path, "d.txt");
+        git::discard_file(&repo, "d.txt").unwrap();
+
+        // Branch validation & checkout
+        assert!(git::validate_branch_name("../bad").is_err());
+        assert!(git::validate_branch_name("-flag").is_err());
+        git::checkout_branch(&repo, "feat/wave2", true).unwrap();
+        assert_eq!(git::current_branch(&repo).unwrap(), "feat/wave2");
+        git::checkout_branch(&repo, "main", false).unwrap();
+        assert_eq!(git::current_branch(&repo).unwrap(), "main");
+    }
+
+    #[test]
     fn board_read_write_and_traversal_guard() {
         let tmp = tempfile::tempdir().unwrap();
         let docs = board::list_board_docs(tmp.path()).unwrap();
@@ -244,5 +302,69 @@ mod tests {
         assert_eq!(AgentKind::QwenCli.default_command(), Some("qwen --acp"));
         assert_eq!(AgentKind::MiniMaxCli.default_command(), Some("mcode acp"));
         assert_eq!(AgentKind::ZCodeCli.default_command(), Some("zcode"));
+    }
+
+    #[tokio::test]
+    async fn list_events_since_returns_strictly_newer_ascending() {
+        let db = DbHandle::open_in_memory().unwrap();
+        let proj = Project {
+            id: "p-seq".into(),
+            name: "SeqProj".into(),
+            root_path: "/tmp/seq".into(),
+            is_git: true,
+            default_branch: "main".into(),
+            created_at: Utc::now(),
+        };
+        db.insert_project(proj).await.unwrap();
+        let wt = Worktree {
+            id: "w-seq".into(),
+            project_id: "p-seq".into(),
+            name: "main".into(),
+            branch: "main".into(),
+            path: "/tmp/seq".into(),
+            is_main: true,
+            created_at: Utc::now(),
+        };
+        db.insert_worktree(wt).await.unwrap();
+        let sess = Session {
+            id: "s-seq".into(),
+            project_id: "p-seq".into(),
+            worktree_id: "w-seq".into(),
+            parent_session_id: None,
+            handoff_from_session_id: None,
+            title: "Seq".into(),
+            agent_kind: AgentKind::DirectLlm,
+            provider: "anthropic".into(),
+            model: "test".into(),
+            command: None,
+            status: SessionStatus::Idle,
+            unread: false,
+            auto_approve: false,
+            pty_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        db.insert_session(sess).await.unwrap();
+
+        let e1 = db
+            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "one".into() })
+            .await
+            .unwrap();
+        let e2 = db
+            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "two".into() })
+            .await
+            .unwrap();
+        let e3 = db
+            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "three".into() })
+            .await
+            .unwrap();
+
+        let newer = db.list_events_since("s-seq".into(), e1.seq, 50).await.unwrap();
+        assert_eq!(newer.len(), 2);
+        assert_eq!(newer[0].seq, e2.seq);
+        assert_eq!(newer[1].seq, e3.seq);
+
+        let none = db.list_events_since("s-seq".into(), e3.seq, 50).await.unwrap();
+        assert!(none.is_empty());
     }
 }

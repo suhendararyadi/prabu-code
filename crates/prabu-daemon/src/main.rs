@@ -142,10 +142,130 @@ async fn main() -> Result<()> {
         tracing::info!("PRABU_HOST_TOKEN generated (ephemeral session)");
     }
 
+    // Periodically reap idle ACP stdio processes to prevent Android LMK pressure.
+    let acp_reaper = state.acp.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            let reaped = acp_reaper.reap_idle().await;
+            if reaped > 0 {
+                tracing::info!("reaped {reaped} idle ACP session process(es)");
+            }
+        }
+    });
+
+    // Optional structured IPC channel for PrabuService.java (smart WakeLock & native notifications).
+    if std::env::var("PRABU_ANDROID_IPC").as_deref() == Ok("1") {
+        let ipc_state = state.clone();
+        tokio::spawn(async move {
+            use std::io::Write;
+            let mut rx = ipc_state.event_tx.subscribe();
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+            let emit_line = |val: serde_json::Value| {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "__PRABU_IPC__ {val}");
+                let _ = out.flush();
+            };
+
+            let mut last_working: Option<(bool, usize, usize)> = None;
+            let check_activity = |st: &AppState, last: &mut Option<(bool, usize, usize)>| {
+                let active_workers = st.active_turn_count();
+                let active_ptys = st.pty.active_count();
+                let working = active_workers > 0 || active_ptys > 0;
+                let cur = (working, active_workers, active_ptys);
+                if *last != Some(cur) {
+                    *last = Some(cur);
+                    emit_line(serde_json::json!({
+                        "type": "activity",
+                        "working": working,
+                        "active_workers": active_workers,
+                        "active_ptys": active_ptys,
+                    }));
+                }
+            };
+
+            check_activity(&ipc_state, &mut last_working);
+            loop {
+                tokio::select! {
+                    ev = rx.recv() => {
+                        match ev {
+                            Ok(WsBroadcast::ApprovalCreated { approval }) => {
+                                emit_line(serde_json::json!({
+                                    "type": "approval",
+                                    "id": approval.id,
+                                    "session_id": approval.session_id,
+                                    "tool_name": approval.tool_name,
+                                    "summary": approval.summary,
+                                }));
+                            }
+                            Ok(WsBroadcast::ApprovalResolved { approval }) => {
+                                emit_line(serde_json::json!({
+                                    "type": "approval_resolved",
+                                    "id": approval.id,
+                                }));
+                            }
+                            Ok(WsBroadcast::SessionUpdated { session }) => {
+                                check_activity(&ipc_state, &mut last_working);
+                                if session.unread && matches!(
+                                    session.status,
+                                    SessionStatus::Done | SessionStatus::Error | SessionStatus::Blocked
+                                ) {
+                                    emit_line(serde_json::json!({
+                                        "type": "session_attention",
+                                        "session_id": session.id,
+                                        "title": session.title,
+                                        "status": session.status.as_str(),
+                                    }));
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                check_activity(&ipc_state, &mut last_working);
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    _ = tick.tick() => {
+                        check_activity(&ipc_state, &mut last_working);
+                    }
+                }
+            }
+        });
+    }
+
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let shutdown_state = state.clone();
     let app = build_router(state);
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    shutdown_state.pty.kill_all();
+    shutdown_state.acp.close_all().await;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn find_prabu_ctl(prefix_dir: &std::path::Path) -> Option<PathBuf> {

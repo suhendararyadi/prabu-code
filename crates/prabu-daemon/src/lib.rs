@@ -1,7 +1,9 @@
 pub mod api;
 pub mod auth;
+pub mod github;
 pub mod orchestrator;
 pub mod ota;
+pub mod preview;
 pub mod state;
 
 pub use api::build_router;
@@ -318,7 +320,7 @@ for line in sys.stdin:
             .json()
             .await
             .unwrap();
-        assert_eq!(info["version"], "1.1.0");
+        assert_eq!(info["version"], "1.2.0");
         assert!(info.get("default_project_base").is_some());
         assert!(info.get("sh_available").is_some());
         assert!(info.get("proot").is_none());
@@ -466,7 +468,7 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-77","is_erro
             .json()
             .await
             .unwrap();
-        assert_eq!(info["version"], "1.1.0");
+        assert_eq!(info["version"], "1.2.0");
         assert!(info.get("proot").is_none());
         assert!(info.get("claude_native").is_some());
         assert!(info.get("agy_native").is_some());
@@ -1174,10 +1176,10 @@ else:
         let tmp = tempfile::tempdir().unwrap();
         let web_dir = tmp.path().join("web");
         std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.1.0</html>").unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.2.0</html>").unwrap();
 
-        // Build valid web hot-OTA tar.gz bundle for v1.1.1
-        let new_html = b"<html>Prabu Web OTA v1.1.1</html>";
+        // Build valid web hot-OTA tar.gz bundle for v1.2.1
+        let new_html = b"<html>Prabu Web OTA v1.2.1</html>";
         let mut tar_gz = Vec::new();
         {
             let enc = GzEncoder::new(&mut tar_gz, Compression::default());
@@ -1191,7 +1193,7 @@ else:
         }
         let web_sha = hex::encode(Sha256::digest(&tar_gz));
 
-        let fake_apk = b"PK\x03\x04fake-prabu-apk-v1.1.2".to_vec();
+        let fake_apk = b"PK\x03\x04fake-prabu-apk-v1.2.2".to_vec();
         let apk_sha = hex::encode(Sha256::digest(&fake_apk));
 
         let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1203,16 +1205,16 @@ else:
             "published_at": "2026-12-27T00:00:00Z",
             "notes": "Hot-OTA UI polish",
             "web": {
-                "version": "1.1.1",
-                "bundle_url": "prabu-web-v1.1.1.tar.gz",
+                "version": "1.2.1",
+                "bundle_url": "prabu-web-v1.2.1.tar.gz",
                 "bundle_sha256": web_sha,
                 "bundle_size": tar_gz.len(),
-                "min_app_version": "1.1.0"
+                "min_app_version": "1.2.0"
             },
             "app": {
-                "version": "1.1.2",
-                "version_code": 13,
-                "apk_url": format!("{mock_base}/PrabuCode-v1.1.2-arm64.apk"),
+                "version": "1.2.2",
+                "version_code": 15,
+                "apk_url": format!("{mock_base}/PrabuCode-v1.2.2-arm64.apk"),
                 "apk_sha256": apk_sha,
                 "apk_size": fake_apk.len()
             }
@@ -1221,8 +1223,8 @@ else:
         let manifest_bad_sha = json!({
             "schema_version": 1,
             "web": {
-                "version": "1.1.9",
-                "bundle_url": "prabu-web-v1.1.1.tar.gz",
+                "version": "1.2.9",
+                "bundle_url": "prabu-web-v1.2.1.tar.gz",
                 "bundle_sha256": "0".repeat(64)
             }
         });
@@ -1238,11 +1240,11 @@ else:
                 let m = manifest_bad_sha.clone();
                 async move { AxJson(m) }
             }))
-            .route("/prabu-web-v1.1.1.tar.gz", get(move || {
+            .route("/prabu-web-v1.2.1.tar.gz", get(move || {
                 let b = tar_gz_c.clone();
                 async move { b }
             }))
-            .route("/PrabuCode-v1.1.2-arm64.apk", get(move || {
+            .route("/PrabuCode-v1.2.2-arm64.apk", get(move || {
                 let b = apk_c.clone();
                 async move { b }
             }));
@@ -1329,7 +1331,7 @@ else:
             .await
             .unwrap();
         assert_eq!(apply["ok"], true);
-        assert_eq!(apply["web_version"], "1.1.1");
+        assert_eq!(apply["web_version"], "1.2.1");
         let html_resp = http.get(format!("{daemon_url}/")).send().await.unwrap();
         assert_eq!(html_resp.status(), 200);
         let cc = html_resp
@@ -1338,7 +1340,7 @@ else:
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         assert!(cc.contains("no-cache"), "expected no-cache header, got: {cc}");
-        assert!(html_resp.text().await.unwrap().contains("Prabu Web OTA v1.1.1"));
+        assert!(html_resp.text().await.unwrap().contains("Prabu Web OTA v1.2.1"));
 
         // 4. Verify backup rollback reverts to original HTML
         let rb: serde_json::Value = http
@@ -1352,7 +1354,7 @@ else:
             .unwrap();
         assert_eq!(rb["ok"], true);
         let html_after_rb = http.get(format!("{daemon_url}/")).send().await.unwrap().text().await.unwrap();
-        assert!(html_after_rb.contains("Prabu v1.1.0"));
+        assert!(html_after_rb.contains("Prabu v1.2.0"));
 
         // 5. Re-check good manifest and download APK with verified SHA-256
         let _ = http
@@ -1370,9 +1372,9 @@ else:
             .json()
             .await
             .unwrap();
-        assert_eq!(dl["file_name"], "PrabuCode-v1.1.2-arm64.apk");
+        assert_eq!(dl["file_name"], "PrabuCode-v1.2.2-arm64.apk");
         assert_eq!(dl["sha256"], apk_sha);
-        assert!(tmp.path().join("data/updates/PrabuCode-v1.1.2-arm64.apk").is_file());
+        assert!(tmp.path().join("data/updates/PrabuCode-v1.2.2-arm64.apk").is_file());
 
         // 6. Verify SHA-256 mismatch is rejected
         let _ = http
@@ -1626,5 +1628,464 @@ for line in sys.stdin:
         assert_eq!(kl_tui.status(), 200);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn wave1_since_seq_permission_profile_and_event_wait() {
+        let dir = std::env::temp_dir().join(format!("prabu-wave1-{}", uuid::Uuid::new_v4()));
+        let prefix = dir.join("prefix");
+        let data = dir.join("data");
+        let web = dir.join("web");
+        let proj_dir = dir.join("proj");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::write(web.join("index.html"), "<html></html>").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let daemon_url = format!("http://{addr}");
+        let tok = "wave1-token-0123456789abcdef0123456789abcdef".to_string();
+        let db = DbHandle::open(&data.join("prabu.db")).unwrap();
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let state = AppState::new(
+            db,
+            PtyManager::new(),
+            auth,
+            data,
+            prefix,
+            web,
+            *prabu_box::DEFAULT_PRABU_PKG,
+            daemon_url.clone(),
+            None,
+            3,
+        );
+        let state_srv = state.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, build_router(state_srv)).await.unwrap();
+        });
+
+        let http = reqwest::Client::new();
+
+        // 1. Default permission_profile is "workspace"
+        let s0: serde_json::Value = http
+            .get(format!("{daemon_url}/api/settings"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(s0["permission_profile"], "workspace");
+
+        let proj: serde_json::Value = http
+            .post(format!("{daemon_url}/api/projects"))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "name": "Wave1Proj",
+                "root_path": proj_dir.to_string_lossy(),
+                "init_git": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let pid = proj["project"]["id"].as_str().unwrap().to_string();
+
+        // Workspace profile -> codex workspace-write, claude acceptEdits, auto_approve false
+        let cx_ws: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({ "project_id": pid, "title": "CodexWS", "agent_kind": "codex_cli" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cx_ws["auto_approve"], false);
+        let cx_ws_cfg: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{}/codex-config", cx_ws["id"].as_str().unwrap()))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cx_ws_cfg["sandbox_mode"], "workspace-write");
+
+        let cl_ws: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({ "project_id": pid, "title": "ClaudeWS", "agent_kind": "claude_bridge" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let cl_ws_cfg: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{}/claude-config", cl_ws["id"].as_str().unwrap()))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cl_ws_cfg["permission_mode"], "acceptEdits");
+
+        // 2. Switch to "ask" -> read-only / default
+        let s_ask: serde_json::Value = http
+            .post(format!("{daemon_url}/api/settings"))
+            .bearer_auth(&tok)
+            .json(&json!({ "permission_profile": "ask" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(s_ask["permission_profile"], "ask");
+        let cx_ask_cfg: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{}/codex-config", cx_ws["id"].as_str().unwrap()))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cx_ask_cfg["sandbox_mode"], "read-only");
+        let cl_ask_cfg: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{}/claude-config", cl_ws["id"].as_str().unwrap()))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cl_ask_cfg["permission_mode"], "default");
+
+        // 3. Switch to "full_auto" -> new session gets auto_approve=true, danger-full-access / bypassPermissions
+        http.post(format!("{daemon_url}/api/settings"))
+            .bearer_auth(&tok)
+            .json(&json!({ "permission_profile": "full_auto" }))
+            .send()
+            .await
+            .unwrap();
+        let cx_full: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({ "project_id": pid, "title": "CodexFull", "agent_kind": "codex_cli" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cx_full["auto_approve"], true);
+        let cx_full_cfg: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{}/codex-config", cx_full["id"].as_str().unwrap()))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cx_full_cfg["sandbox_mode"], "danger-full-access");
+
+        // 4. Incremental since_seq replay
+        let sid = cx_ws["id"].as_str().unwrap().to_string();
+        let ev1 = state
+            .db
+            .append_event(
+                sid.clone(),
+                prabu_core::CanonicalEventKind::UserMessage { text: "first".into() },
+            )
+            .await
+            .unwrap();
+        let ev2 = state
+            .db
+            .append_event(
+                sid.clone(),
+                prabu_core::CanonicalEventKind::UserMessage { text: "second".into() },
+            )
+            .await
+            .unwrap();
+        let replayed: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{sid}/events?since_seq={}", ev1.seq))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let arr = replayed.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["seq"], ev2.seq);
+
+        // 5. Event-driven wait_for_sessions wakes promptly on SessionUpdated (< 500ms vs 2s fallback)
+        orchestrator::set_session_status(&state, &sid, prabu_core::SessionStatus::Working, None)
+            .await
+            .unwrap();
+        let st_wake = state.clone();
+        let sid_wake = sid.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            let _ = orchestrator::set_session_status(
+                &st_wake,
+                &sid_wake,
+                prabu_core::SessionStatus::Done,
+                Some(true),
+            )
+            .await;
+        });
+        let started = std::time::Instant::now();
+        let waited = orchestrator::wait_for_sessions(&state, &[sid], 10)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(waited[0].status, prabu_core::SessionStatus::Done);
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "expected prompt event-driven wakeup, took {elapsed:?}"
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wave2_git_attachments_and_preview_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        let data = dir.path().join("data");
+        let web = dir.path().join("web");
+        let proj_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("index.html"), "<html></html>").unwrap();
+
+        git::init_repo(&proj_dir).unwrap();
+        Command::new("git")
+            .args(["config", "user.email", "test@prabu.dev"])
+            .current_dir(&proj_dir)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.name", "Prabu Test"])
+            .current_dir(&proj_dir)
+            .status()
+            .unwrap();
+        std::fs::write(proj_dir.join("README.md"), "# wave2\n").unwrap();
+        git::stage_and_commit(&proj_dir, "init", None).unwrap();
+
+        // Start mock local dev server for preview proxy test
+        let preview_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let preview_port = preview_listener.local_addr().unwrap().port();
+        let preview_app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/html")],
+                    "<html><head><link href=\"/app.css\"></head><body><h1>Hello Preview</h1></body></html>",
+                )
+            }),
+        );
+        let preview_srv = tokio::spawn(async move {
+            let _ = axum::serve(preview_listener, preview_app).await;
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let daemon_addr = listener.local_addr().unwrap();
+        let daemon_port = daemon_addr.port();
+        let daemon_url = format!("http://{daemon_addr}");
+        let tok = "wave2-token-0123456789abcdef0123456789abcdef".to_string();
+        let db = DbHandle::open(&data.join("prabu.db")).unwrap();
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let state = AppState::new(
+            db,
+            PtyManager::new(),
+            auth,
+            data,
+            prefix,
+            web,
+            *prabu_box::DEFAULT_PRABU_PKG,
+            daemon_url.clone(),
+            None,
+            3,
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, build_router(state)).await.unwrap();
+        });
+
+        let http = reqwest::Client::new();
+        let proj: serde_json::Value = http
+            .post(format!("{daemon_url}/api/projects"))
+            .bearer_auth(&tok)
+            .json(&json!({ "name": "W2", "root_path": proj_dir.to_string_lossy(), "init_git": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let wt_id = proj["worktree"]["id"].as_str().unwrap().to_string();
+
+        // 1. Stage/unstage/discard + draft-commit + staged_only commit + checkout
+        std::fs::write(proj_dir.join("feat.txt"), "feature\n").unwrap();
+        std::fs::write(proj_dir.join("scratch.txt"), "junk\n").unwrap();
+        let draft: serde_json::Value = http
+            .post(format!("{daemon_url}/api/worktrees/{wt_id}/draft-commit"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(draft["message"].as_str().unwrap().contains("feat.txt"));
+
+        assert_eq!(
+            http.post(format!("{daemon_url}/api/worktrees/{wt_id}/stage"))
+                .bearer_auth(&tok)
+                .json(&json!({ "path": "feat.txt" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            http.post(format!("{daemon_url}/api/worktrees/{wt_id}/unstage"))
+                .bearer_auth(&tok)
+                .json(&json!({ "path": "feat.txt" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            http.post(format!("{daemon_url}/api/worktrees/{wt_id}/stage"))
+                .bearer_auth(&tok)
+                .json(&json!({ "path": "feat.txt" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            http.post(format!("{daemon_url}/api/worktrees/{wt_id}/commit"))
+                .bearer_auth(&tok)
+                .json(&json!({ "message": "feat: add feat.txt", "staged_only": true }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert!(proj_dir.join("scratch.txt").exists(), "staged_only commit must leave scratch.txt untouched");
+
+        assert_eq!(
+            http.post(format!("{daemon_url}/api/worktrees/{wt_id}/discard"))
+                .bearer_auth(&tok)
+                .json(&json!({ "path": "scratch.txt" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert!(!proj_dir.join("scratch.txt").exists());
+
+        let co: serde_json::Value = http
+            .post(format!("{daemon_url}/api/worktrees/{wt_id}/checkout"))
+            .bearer_auth(&tok)
+            .json(&json!({ "branch": "feat/w2-branch", "create": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(co["branch"], "feat/w2-branch");
+
+        let branches: serde_json::Value = http
+            .get(format!("{daemon_url}/api/worktrees/{wt_id}/branches"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(branches["current"], "feat/w2-branch");
+
+        // 2. Attachments round-trip + reject invalid extension & traversal
+        let bad_ext = http
+            .post(format!("{daemon_url}/api/attachments"))
+            .bearer_auth(&tok)
+            .json(&json!({ "filename": "evil.sh", "mime_type": "text/plain", "data_base64": "ZWNobyBoaQ==" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_ext.status(), 400);
+
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let up: serde_json::Value = http
+            .post(format!("{daemon_url}/api/attachments"))
+            .bearer_auth(&tok)
+            .json(&json!({ "filename": "shot.png", "mime_type": "image/png", "data_base64": png_b64 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let file_name = up["file_name"].as_str().unwrap();
+        let fetched = http
+            .get(format!("{daemon_url}/api/attachments/{file_name}"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fetched.status(), 200);
+        assert_eq!(fetched.headers().get("content-type").unwrap(), "image/png");
+        assert!(!fetched.bytes().await.unwrap().is_empty());
+
+        // 3. Preview proxy rewrites HTML and blocks self-port
+        let bad_port = http
+            .get(format!("{daemon_url}/api/preview/proxy/{daemon_port}/"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_port.status(), 400);
+
+        let proxied = http
+            .get(format!("{daemon_url}/api/preview/proxy/{preview_port}/"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proxied.status(), 200);
+        let body = proxied.text().await.unwrap();
+        assert!(body.contains(&format!("<base href=\"/api/preview/proxy/{preview_port}/\">")));
+        assert!(body.contains("prabu:design-mode"));
+
+        server.abort();
+        preview_srv.abort();
     }
 }

@@ -364,6 +364,8 @@ declare global {
       reloadWebApp?: (cap: string) => void;
       installApk?: (cap: string, fileName: string) => string;
       canInstallApks?: (cap: string) => boolean;
+      hasVoiceDictation?: (cap: string) => boolean;
+      startVoiceDictation?: (cap: string, languageTag: string) => boolean;
       getCapabilityToken?: () => string;
     };
     __PRABU_TOKEN__?: string;
@@ -372,11 +374,54 @@ declare global {
   }
 }
 
+export interface GitBranchesResult {
+  current: string;
+  branches: string[];
+}
+
+export interface GithubIssue {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  body?: string;
+  labels?: Array<{ name: string; color?: string }>;
+  author?: { login?: string };
+}
+
+export interface GithubIssuesResponse {
+  available: boolean;
+  reason?: string;
+  issues: GithubIssue[];
+}
+
+export interface AttachmentInfo {
+  id: string;
+  file_name: string;
+  path: string;
+  url: string;
+  mime_type: string;
+  size: number;
+}
+
+export interface PreviewServer {
+  port: number;
+  url: string;
+  source: string;
+  label: string;
+}
+
 export function getHostToken(): string | null {
   if (window.__PRABU_TOKEN__) return window.__PRABU_TOKEN__;
-  const fromUrl = new URLSearchParams(window.location.search).get("token");
+  const url = new URL(window.location.href);
+  const fromUrl = url.searchParams.get("token");
   if (fromUrl) {
     sessionStorage.setItem("prabu_token", fromUrl);
+    if (window.history && typeof window.history.replaceState === "function") {
+      url.searchParams.delete("token");
+      const next = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState({}, "", next);
+    }
     return fromUrl;
   }
   return sessionStorage.getItem("prabu_token");
@@ -441,6 +486,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, branch }),
     }),
+  deleteWorktree: (worktreeId: string) =>
+    req<{ ok: boolean }>(`/api/worktrees/${worktreeId}`, { method: "DELETE" }),
   listFiles: (worktreeId: string) => req<FileEntry[]>(`/api/worktrees/${worktreeId}/files`),
   readFile: (worktreeId: string, path: string) =>
     req<{ path: string; content: string }>(
@@ -456,15 +503,77 @@ export const api = {
     req<{ diff: string }>(
       `/api/worktrees/${worktreeId}/diff${file ? `?file=${encodeURIComponent(file)}` : ""}`
     ),
-  gitCommit: (worktreeId: string, message: string) =>
+  gitCommit: (worktreeId: string, message: string, opts?: { files?: string[]; staged_only?: boolean }) =>
     req<{ ok: boolean; output: string }>(`/api/worktrees/${worktreeId}/commit`, {
       method: "POST",
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, files: opts?.files, staged_only: opts?.staged_only ?? false }),
     }),
   gitMerge: (worktreeId: string) =>
     req<{ ok: boolean; output: string }>(`/api/worktrees/${worktreeId}/merge`, {
       method: "POST",
     }),
+  gitStage: (worktreeId: string, path: string) =>
+    req<{ ok: boolean }>(`/api/worktrees/${worktreeId}/stage`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  gitUnstage: (worktreeId: string, path: string) =>
+    req<{ ok: boolean }>(`/api/worktrees/${worktreeId}/unstage`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  gitDiscard: (worktreeId: string, path: string) =>
+    req<{ ok: boolean }>(`/api/worktrees/${worktreeId}/discard`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  gitBranches: (worktreeId: string) =>
+    req<GitBranchesResult>(`/api/worktrees/${worktreeId}/branches`),
+  gitCheckout: (worktreeId: string, branch: string, create = false) =>
+    req<{ ok: boolean; branch: string; worktree?: Worktree; output: string }>(
+      `/api/worktrees/${worktreeId}/checkout`,
+      { method: "POST", body: JSON.stringify({ branch, create }) }
+    ),
+  gitPull: (worktreeId: string) =>
+    req<{ ok: boolean; output: string }>(`/api/worktrees/${worktreeId}/pull`, { method: "POST" }),
+  gitPush: (worktreeId: string, set_upstream = false) =>
+    req<{ ok: boolean; output: string }>(`/api/worktrees/${worktreeId}/push`, {
+      method: "POST",
+      body: JSON.stringify({ set_upstream }),
+    }),
+  gitDraftCommit: (worktreeId: string) =>
+    req<{ message: string }>(`/api/worktrees/${worktreeId}/draft-commit`, { method: "POST" }),
+  listGithubIssues: (worktreeId: string) =>
+    req<GithubIssuesResponse>(`/api/worktrees/${worktreeId}/github/issues`),
+  createGithubPr: (
+    worktreeId: string,
+    body: { title: string; body?: string; base?: string; draft?: boolean }
+  ) =>
+    req<{ ok: boolean; url: string }>(`/api/worktrees/${worktreeId}/github/pr`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  uploadAttachment: async (file: File): Promise<AttachmentInfo> => {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Failed reading image file"));
+      reader.readAsDataURL(file);
+    });
+    return req<AttachmentInfo>("/api/attachments", {
+      method: "POST",
+      body: JSON.stringify({
+        filename: file.name || "image.png",
+        mime_type: file.type || "image/png",
+        data_base64: dataUrl,
+      }),
+    });
+  },
+  listPreviewServers: () => req<PreviewServer[]>("/api/preview/servers"),
+  previewProxyUrl: (port: number, subPath = "") => {
+    const clean = subPath.replace(/^\/+/, "");
+    return `/api/preview/proxy/${port}/${clean}`;
+  },
   listBoard: (projectId: string) => req<BoardDoc[]>(`/api/projects/${projectId}/board`),
   readBoard: (projectId: string, doc: string) =>
     req<BoardDoc>(`/api/projects/${projectId}/board/${encodeURIComponent(doc)}`),
@@ -487,7 +596,12 @@ export const api = {
   }) => req<Session>("/api/sessions", { method: "POST", body: JSON.stringify(body) }),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}`, { method: "DELETE" }),
   markRead: (id: string) => req<Session>(`/api/sessions/${id}/read`, { method: "POST" }),
-  listEvents: (id: string) => req<CanonicalEvent[]>(`/api/sessions/${id}/events?limit=250`),
+  listEvents: (id: string, sinceSeq?: number) =>
+    req<CanonicalEvent[]>(
+      sinceSeq !== undefined
+        ? `/api/sessions/${id}/events?since_seq=${encodeURIComponent(String(sinceSeq))}&limit=250`
+        : `/api/sessions/${id}/events?limit=250`
+    ),
   sendTurn: (id: string, prompt: string) =>
     req<{ ok: boolean }>(`/api/sessions/${id}/turns`, {
       method: "POST",
@@ -601,9 +715,24 @@ export const api = {
       body: JSON.stringify(updates),
     }),
   getSettings: () =>
-    req<{ max_workers: number; default_provider: string; default_model: string }>("/api/settings"),
-  updateSettings: (body: { max_workers?: number; default_provider?: string; default_model?: string }) =>
-    req<{ max_workers: number; default_provider: string; default_model: string }>("/api/settings", {
+    req<{
+      max_workers: number;
+      default_provider: string;
+      default_model: string;
+      permission_profile: "ask" | "workspace" | "full_auto";
+    }>("/api/settings"),
+  updateSettings: (body: {
+    max_workers?: number;
+    default_provider?: string;
+    default_model?: string;
+    permission_profile?: "ask" | "workspace" | "full_auto";
+  }) =>
+    req<{
+      max_workers: number;
+      default_provider: string;
+      default_model: string;
+      permission_profile: "ask" | "workspace" | "full_auto";
+    }>("/api/settings", {
       method: "POST",
       body: JSON.stringify(body),
     }),

@@ -115,7 +115,7 @@ pub fn status_files(worktree_path: &Path) -> Result<Vec<GitFileStatus>> {
     if !is_git_repo(worktree_path) {
         return Ok(Vec::new());
     }
-    let out = run_git(worktree_path, &["status", "--porcelain=v1"])?;
+    let out = run_git(worktree_path, &["status", "--porcelain=v1", "-uall"])?;
     let mut items = Vec::new();
     for line in out.lines() {
         if line.len() < 4 {
@@ -191,6 +191,103 @@ pub fn stage_and_commit(
         run_git(worktree_path, &["add", "-A"])?;
     }
     run_git(worktree_path, &["commit", "-m", message])
+}
+
+pub fn commit_changes(
+    worktree_path: &Path,
+    message: &str,
+    files: Option<Vec<String>>,
+    staged_only: bool,
+) -> Result<String> {
+    if staged_only && files.as_ref().map(|l| l.is_empty()).unwrap_or(true) {
+        return run_git(worktree_path, &["commit", "-m", message]);
+    }
+    stage_and_commit(worktree_path, message, files)
+}
+
+pub fn validate_branch_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return Err(anyhow!("branch name must be 1..120 characters"));
+    }
+    if trimmed.starts_with('-') || trimmed.starts_with('/') || trimmed.ends_with('/') || trimmed.ends_with(".lock") {
+        return Err(anyhow!("invalid branch name: {trimmed}"));
+    }
+    if trimmed.contains("..") || trimmed.contains("//") || trimmed.contains("@{") {
+        return Err(anyhow!("invalid branch name: {trimmed}"));
+    }
+    let bad = trimmed.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    });
+    if bad {
+        return Err(anyhow!("branch name contains invalid characters: {trimmed}"));
+    }
+    Ok(())
+}
+
+pub fn stage_file(worktree_path: &Path, rel_path: &str) -> Result<()> {
+    let _ = safe_join(worktree_path, rel_path)?;
+    run_git(worktree_path, &["add", "--", rel_path])?;
+    Ok(())
+}
+
+pub fn unstage_file(worktree_path: &Path, rel_path: &str) -> Result<()> {
+    let _ = safe_join(worktree_path, rel_path)?;
+    if run_git(worktree_path, &["reset", "HEAD", "--", rel_path]).is_err() {
+        run_git(worktree_path, &["rm", "--cached", "--", rel_path])?;
+    }
+    Ok(())
+}
+
+pub fn discard_file(worktree_path: &Path, rel_path: &str) -> Result<()> {
+    let full = safe_join(worktree_path, rel_path)?;
+    let tracked = run_git(worktree_path, &["ls-files", "--error-unmatch", "--", rel_path]).is_ok();
+    if tracked {
+        run_git(worktree_path, &["checkout", "--", rel_path])?;
+    } else if full.is_dir() {
+        std::fs::remove_dir_all(&full)
+            .with_context(|| format!("failed to remove untracked dir {}", full.display()))?;
+    } else if full.exists() {
+        std::fs::remove_file(&full)
+            .with_context(|| format!("failed to remove untracked file {}", full.display()))?;
+    }
+    Ok(())
+}
+
+pub fn checkout_branch(worktree_path: &Path, branch: &str, create: bool) -> Result<String> {
+    let b = branch.trim();
+    validate_branch_name(b)?;
+    if create {
+        run_git(worktree_path, &["checkout", "-b", b])
+    } else {
+        run_git(worktree_path, &["checkout", b])
+    }
+}
+
+pub fn pull_branch(worktree_path: &Path) -> Result<String> {
+    run_git(worktree_path, &["pull", "--ff-only"])
+}
+
+pub fn push_branch(worktree_path: &Path, set_upstream: bool) -> Result<String> {
+    if set_upstream {
+        let cur = current_branch(worktree_path)?;
+        validate_branch_name(&cur)?;
+        run_git(worktree_path, &["push", "-u", "origin", &cur])
+    } else {
+        run_git(worktree_path, &["push"])
+    }
+}
+
+pub fn diff_stat(worktree_path: &Path) -> Result<String> {
+    if !is_git_repo(worktree_path) {
+        return Ok(String::new());
+    }
+    match run_git(worktree_path, &["diff", "--stat", "HEAD"]) {
+        Ok(s) => Ok(s),
+        Err(_) => Ok(run_git(worktree_path, &["diff", "--stat"]).unwrap_or_default()),
+    }
 }
 
 pub fn merge_branch(repo_path: &Path, source_branch: &str) -> Result<String> {

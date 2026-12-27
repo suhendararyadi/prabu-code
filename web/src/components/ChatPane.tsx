@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -9,10 +9,14 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FileCode2,
   FolderGit2,
   GitFork,
+  Globe,
+  ImagePlus,
   Loader2,
   MessageSquareShare,
+  Mic,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -27,8 +31,11 @@ import {
   AcpSessionInfo,
   AgentKind,
   agentLabel,
+  api,
   ApprovalItem,
+  AttachmentInfo,
   CanonicalEvent,
+  FileEntry,
   NativeEngineStatus,
   Project,
   Session,
@@ -36,6 +43,25 @@ import {
 import { engineSpecForKind, isAcpAgentKind, NATIVE_ENGINE_SPECS } from "../api/engines";
 import { BottomSheet, SheetOptionRow, SheetSectionLabel } from "./BottomSheet";
 import { DiffLines, isDiffText, MarkdownBody, stripAnsi } from "./MarkdownBody";
+
+interface SlashCommandItem {
+  cmd: string;
+  label: string;
+  desc: string;
+  prompt?: string;
+}
+
+const SLASH_COMMANDS: SlashCommandItem[] = [
+  { cmd: "/diff", label: "Review diff", desc: "Inspect uncommitted changes", prompt: "Review the current uncommitted git diff and summarize any risks or bugs." },
+  { cmd: "/review", label: "Code review", desc: "Audit recent edits", prompt: "Do a focused code review of the recent changes and suggest minimal improvements." },
+  { cmd: "/compact", label: "Summarize session", desc: "Distill key decisions & next steps", prompt: "Summarize what we have accomplished so far, key decisions made, and the exact next steps." },
+  { cmd: "/handoff", label: "Handoff", desc: "Transfer context to another agent" },
+  { cmd: "/spawn", label: "Spawn worker", desc: "Start a parallel child session" },
+  { cmd: "/terminal", label: "Terminal", desc: "Open interactive PTY shell / TUI" },
+  { cmd: "/preview", label: "Live Preview", desc: "Preview local dev server & Design Mode" },
+  { cmd: "/board", label: "Board", desc: "Open shared project context notes" },
+  { cmd: "/clear", label: "New chat", desc: "Start a fresh session" },
+];
 
 const DIRECT_MODEL_PRESETS: Record<string, string[]> = {
   anthropic: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
@@ -98,6 +124,11 @@ interface ChatPaneProps {
   projects: Project[];
   activeProject: Project | null;
   activeWorktreeBranch?: string | null;
+  worktreeFiles?: FileEntry[];
+  onRefreshWorktreeFiles?: () => void;
+  onOpenPreview?: () => void;
+  onOpenBoard?: () => void;
+  onNewChat?: () => void;
   quickAgent: AgentKind;
   onSelectQuickAgent: (kind: AgentKind) => void;
   onSelectProject: (id: string) => void;
@@ -532,11 +563,43 @@ function needsCodexLoginHint(text: string): boolean {
   return low.includes("codex login") || low.includes("401 unauthorized") || low.includes("missing bearer");
 }
 
+interface AssistantMessageBubbleProps {
+  id: string;
+  text: string;
+  copied: boolean;
+  onCopy: (id: string, text: string) => void;
+}
+
+const AssistantMessageBubble = React.memo<AssistantMessageBubbleProps>(
+  ({ id, text, copied, onCopy }) => (
+    <div className="msg msg-assistant">
+      <MarkdownBody text={text} />
+      <div className="msg-footer-actions">
+        <button
+          type="button"
+          className="msg-copy-btn"
+          onClick={() => onCopy(id, text)}
+          title="Copy response"
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+    </div>
+  )
+);
+AssistantMessageBubble.displayName = "AssistantMessageBubble";
+
 export const ChatPane: React.FC<ChatPaneProps> = ({
   session,
   projects,
   activeProject,
   activeWorktreeBranch,
+  worktreeFiles,
+  onRefreshWorktreeFiles,
+  onOpenPreview,
+  onOpenBoard,
+  onNewChat,
   quickAgent,
   onSelectQuickAgent,
   onSelectProject,
@@ -582,6 +645,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<ComposerSheet>(null);
@@ -589,6 +653,200 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [customModelDraft, setCustomModelDraft] = useState("");
   const [directProviderDraft, setDirectProviderDraft] = useState(session?.provider || "anthropic");
   const [startingQuick, setStartingQuick] = useState(false);
+  const [attachments, setAttachments] = useState<Array<AttachmentInfo & { previewUrl: string }>>([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [pickerDismissed, setPickerDismissed] = useState(false);
+  const [pickerIndex, setPickerIndex] = useState(0);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const draftRef = useRef(composerDraft);
+  useEffect(() => {
+    draftRef.current = composerDraft;
+  }, [composerDraft]);
+
+  const hasNativeVoice = useMemo(() => {
+    const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+    try {
+      return !!(cap && window.PrabuHost?.hasVoiceDictation?.(cap));
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const hasWebSpeech = useMemo(() => {
+    const w = window as unknown as Record<string, unknown>;
+    return typeof w.SpeechRecognition === "function" || typeof w.webkitSpeechRecognition === "function";
+  }, []);
+
+  const voiceSupported = hasNativeVoice || hasWebSpeech;
+
+  useEffect(() => {
+    const onVoice = (e: Event) => {
+      const text = (e as CustomEvent<string>).detail;
+      if (!text) return;
+      const cur = draftRef.current;
+      const next = cur && !cur.endsWith(" ") && !cur.endsWith("\n") ? `${cur} ${text}` : `${cur}${text}`;
+      onComposerDraftChange(next);
+      setVoiceListening(false);
+    };
+    window.addEventListener("prabu:voice-result", onVoice);
+    return () => window.removeEventListener("prabu:voice-result", onVoice);
+  }, [onComposerDraftChange]);
+
+  const handleStartVoice = () => {
+    if (!voiceSupported) return;
+    if (hasNativeVoice) {
+      const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+      if (cap && window.PrabuHost?.startVoiceDictation?.(cap, "")) {
+        setVoiceListening(true);
+        window.setTimeout(() => setVoiceListening(false), 15000);
+      }
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+    };
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor) return;
+    try {
+      const rec = new Ctor();
+      rec.lang = navigator.language || "en-US";
+      rec.interimResults = false;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          const cur = draftRef.current;
+          onComposerDraftChange(
+            cur && !cur.endsWith(" ") && !cur.endsWith("\n") ? `${cur} ${transcript}` : `${cur}${transcript}`
+          );
+        }
+      };
+      rec.onerror = () => setVoiceListening(false);
+      rec.onend = () => setVoiceListening(false);
+      setVoiceListening(true);
+      rec.start();
+    } catch {
+      setVoiceListening(false);
+    }
+  };
+
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
+    const imgs = Array.from(fileList).filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
+    if (imgs.length === 0) return;
+    setUploadingImage(true);
+    try {
+      for (const file of imgs.slice(0, 4)) {
+        const uploaded = await api.uploadAttachment(file);
+        const previewUrl = URL.createObjectURL(file);
+        setAttachments((prev) => [...prev, { ...uploaded, previewUrl }]);
+      }
+      onCopyNotice?.(imgs.length === 1 ? "Image attached" : `${Math.min(imgs.length, 4)} images attached`);
+    } catch (e: unknown) {
+      onCopyNotice?.(e instanceof Error ? e.message : "Failed attaching image");
+    } finally {
+      setUploadingImage(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => {
+      const found = prev.find((a) => a.id === id);
+      if (found) URL.revokeObjectURL(found.previewUrl);
+      return prev.filter((a) => a.id !== id);
+    });
+  };
+
+  const slashQueryMatch = useMemo(() => {
+    if (pickerDismissed) return null;
+    if (composerDraft.includes("\n")) return null;
+    const m = composerDraft.match(/^\/([a-zA-Z0-9_-]*)$/);
+    return m ? m[1].toLowerCase() : null;
+  }, [composerDraft, pickerDismissed]);
+
+  const mentionMatch = useMemo(() => {
+    if (pickerDismissed || slashQueryMatch !== null) return null;
+    const m = composerDraft.match(/(?:^|\s)@([^\s@]*)$/);
+    return m ? m[1].toLowerCase() : null;
+  }, [composerDraft, pickerDismissed, slashQueryMatch]);
+
+  const slashMatches = useMemo(() => {
+    if (slashQueryMatch === null) return [];
+    return SLASH_COMMANDS.filter(
+      (c) =>
+        !slashQueryMatch ||
+        c.cmd.slice(1).includes(slashQueryMatch) ||
+        c.label.toLowerCase().includes(slashQueryMatch)
+    );
+  }, [slashQueryMatch]);
+
+  const mentionMatches = useMemo(() => {
+    if (mentionMatch === null) return [];
+    const list = (worktreeFiles || []).filter((f) => !f.is_dir);
+    return list
+      .filter((f) => !mentionMatch || f.path.toLowerCase().includes(mentionMatch))
+      .slice(0, 8);
+  }, [mentionMatch, worktreeFiles]);
+
+  useEffect(() => {
+    setPickerIndex(0);
+    if (mentionMatch !== null && (!worktreeFiles || worktreeFiles.length === 0)) {
+      onRefreshWorktreeFiles?.();
+    }
+  }, [mentionMatch, slashQueryMatch, worktreeFiles, onRefreshWorktreeFiles]);
+
+  const insertFileMention = (filePath: string) => {
+    const next = composerDraft.replace(/@([^\s@]*)$/, `@${filePath} `);
+    onComposerDraftChange(next);
+    setPickerDismissed(false);
+    textareaRef.current?.focus();
+  };
+
+  const runSlashCommand = (item: SlashCommandItem) => {
+    onComposerDraftChange("");
+    setPickerDismissed(false);
+    if (item.prompt) {
+      void submitText(item.prompt);
+      return;
+    }
+    switch (item.cmd) {
+      case "/handoff":
+        onOpenHandoff();
+        break;
+      case "/spawn":
+        onOpenSpawn();
+        break;
+      case "/terminal":
+        if (isClaude) onLaunchClaudeTui();
+        else if (isAgy) onLaunchAgyTui();
+        else if (isCodex) onLaunchCodexTui();
+        else onSwitchTerminal();
+        break;
+      case "/preview":
+        onOpenPreview?.();
+        break;
+      case "/board":
+        onOpenBoard?.();
+        break;
+      case "/clear":
+        onNewChat?.();
+        break;
+    }
+  };
 
   useEffect(() => {
     setDirectProviderDraft(session?.provider || "anthropic");
@@ -650,7 +908,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const copyMessage = async (id: string, text: string) => {
+  const copyMessage = useCallback(async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
@@ -659,7 +917,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     } catch {
       // ignore clipboard restrictions
     }
-  };
+  }, [onCopyNotice]);
 
   const isWorking = session?.status === "working";
   const isAgy = session?.agent_kind === "agy_cli";
@@ -728,18 +986,26 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const submitText = async (raw: string) => {
     const t = raw.trim();
-    if (!t || startingQuick) return;
+    if ((!t && attachments.length === 0) || startingQuick) return;
+    const prefixLines = attachments.map((a) => `[Attached image: ${a.path}]`);
+    const finalPrompt = [...prefixLines, t].filter(Boolean).join("\n");
+    const toRevoke = [...attachments];
+    setAttachments([]);
+    for (const a of toRevoke) {
+      URL.revokeObjectURL(a.previewUrl);
+    }
+    setPickerDismissed(false);
     if (!session) {
       setStartingQuick(true);
       onComposerDraftChange("");
       try {
-        await onQuickStartPrompt(t, quickAgent);
+        await onQuickStartPrompt(finalPrompt, quickAgent);
       } finally {
         setStartingQuick(false);
       }
       return;
     }
-    onSendPrompt(t);
+    onSendPrompt(finalPrompt);
     onComposerDraftChange("");
     setIsNearBottom(true);
     window.requestAnimationFrame(() => {
@@ -941,20 +1207,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             groupedEntries.map((entry) => {
               if (entry.kind === "assistant_group") {
                 return (
-                  <div key={entry.id} className="msg msg-assistant">
-                    <MarkdownBody text={entry.text} />
-                    <div className="msg-footer-actions">
-                      <button
-                        type="button"
-                        className="msg-copy-btn"
-                        onClick={() => copyMessage(entry.id, entry.text)}
-                        title="Copy response"
-                      >
-                        {copiedId === entry.id ? <Check size={13} /> : <Copy size={13} />}
-                        <span>{copiedId === entry.id ? "Copied" : "Copy"}</span>
-                      </button>
-                    </div>
-                  </div>
+                  <AssistantMessageBubble
+                    key={entry.id}
+                    id={entry.id}
+                    text={entry.text}
+                    copied={copiedId === entry.id}
+                    onCopy={copyMessage}
+                  />
                 );
               }
 
@@ -1279,9 +1538,70 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </button>
       )}
 
-      {/* Floating Mobile Composer */}
+      {/* Floating Mobile Power Composer */}
       <div className="composer-wrap">
         <div className="composer-card">
+          {slashMatches.length > 0 && (
+            <div className="composer-popover" role="listbox" aria-label="Slash commands">
+              {slashMatches.map((item, idx) => (
+                <button
+                  key={item.cmd}
+                  type="button"
+                  className={`composer-popover-row ${idx === pickerIndex ? "active" : ""}`}
+                  onClick={() => runSlashCommand(item)}
+                >
+                  <span className="mono popover-cmd">{item.cmd}</span>
+                  <span className="popover-desc truncate">{item.desc}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {mentionMatches.length > 0 && (
+            <div className="composer-popover" role="listbox" aria-label="Mention file">
+              {mentionMatches.map((file, idx) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  className={`composer-popover-row ${idx === pickerIndex ? "active" : ""}`}
+                  onClick={() => insertFileMention(file.path)}
+                >
+                  <FileCode2 size={13} className="muted-icon" />
+                  <span className="mono truncate">{file.path}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {attachments.length > 0 && (
+            <div className="attachment-strip horizontal-scroll">
+              {attachments.map((att) => (
+                <div key={att.id} className="attachment-chip">
+                  <img src={att.previewUrl} alt={att.file_name} className="attachment-thumb" />
+                  <button
+                    type="button"
+                    className="attachment-remove"
+                    onClick={() => removeAttachment(att.id)}
+                    aria-label="Remove attachment"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) void handleUploadFiles(e.target.files);
+            }}
+          />
+
           <textarea
             ref={textareaRef}
             className="composer-input"
@@ -1289,13 +1609,70 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               isWorking
                 ? "Thinking…"
                 : !session
-                ? `Message ${shortQuickName(quickAgent)}…`
-                : "Reply…"
+                ? `Message ${shortQuickName(quickAgent)}… (@ file, / cmd)`
+                : "Reply… (@ file, / cmd)"
             }
             rows={1}
             value={composerDraft}
-            onChange={(e) => onComposerDraftChange(e.target.value)}
+            onChange={(e) => {
+              setPickerDismissed(false);
+              onComposerDraftChange(e.target.value);
+            }}
+            onPaste={(e) => {
+              const items = e.clipboardData?.files;
+              if (items && items.length > 0) {
+                const hasImg = Array.from(items).some((f) => f.type.startsWith("image/"));
+                if (hasImg) {
+                  e.preventDefault();
+                  void handleUploadFiles(items);
+                }
+              }
+            }}
             onKeyDown={(e) => {
+              if (slashMatches.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setPickerIndex((i) => Math.min(i + 1, slashMatches.length - 1));
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setPickerIndex((i) => Math.max(i - 1, 0));
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setPickerDismissed(true);
+                  return;
+                }
+                if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                  e.preventDefault();
+                  runSlashCommand(slashMatches[pickerIndex] || slashMatches[0]);
+                  return;
+                }
+              }
+              if (mentionMatches.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setPickerIndex((i) => Math.min(i + 1, mentionMatches.length - 1));
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setPickerIndex((i) => Math.max(i - 1, 0));
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setPickerDismissed(true);
+                  return;
+                }
+                if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                  e.preventDefault();
+                  insertFileMention((mentionMatches[pickerIndex] || mentionMatches[0]).path);
+                  return;
+                }
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void submitText(composerDraft);
@@ -1314,6 +1691,29 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               >
                 <Plus size={18} />
               </button>
+
+              <button
+                type="button"
+                className="composer-plus-btn"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploadingImage}
+                title="Attach image"
+                aria-label="Attach image"
+              >
+                {uploadingImage ? <Loader2 size={15} className="spin" /> : <ImagePlus size={16} />}
+              </button>
+
+              {voiceSupported && (
+                <button
+                  type="button"
+                  className={`composer-plus-btn ${voiceListening ? "active" : ""}`}
+                  onClick={handleStartVoice}
+                  title="Voice dictation"
+                  aria-label="Voice dictation"
+                >
+                  <Mic size={16} />
+                </button>
+              )}
 
               <div className="composer-pills horizontal-scroll">
                 {!session && (
@@ -1443,7 +1843,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 type="button"
                 className="btn-send-circle"
                 onClick={() => void submitText(composerDraft)}
-                disabled={!composerDraft.trim() || startingQuick}
+                disabled={(!composerDraft.trim() && attachments.length === 0) || startingQuick}
                 aria-label="Send message"
               >
                 {startingQuick ? <Loader2 size={16} className="spin" /> : <ArrowUp size={18} />}
@@ -1460,6 +1860,26 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         subtitle={session ? `${agentLabel(session.agent_kind)} · ${session.title}` : "Workspace tools"}
         onClose={() => setSheet(null)}
       >
+        <SheetOptionRow
+          icon={<ImagePlus size={18} />}
+          label="Attach image or screenshot"
+          description="Send visual context to the agent"
+          onClick={() => {
+            setSheet(null);
+            fileInputRef.current?.click();
+          }}
+        />
+        {onOpenPreview && (
+          <SheetOptionRow
+            icon={<Globe size={18} />}
+            label="Live Preview"
+            description="Open local server preview & Design Mode"
+            onClick={() => {
+              setSheet(null);
+              onOpenPreview();
+            }}
+          />
+        )}
         <SheetOptionRow
           icon={<Terminal size={18} />}
           label="Open Terminal TUI"

@@ -21,7 +21,7 @@ impl Default for CodexCliOptions {
     fn default() -> Self {
         Self {
             resume_session_id: None,
-            sandbox_mode: "danger-full-access".into(),
+            sandbox_mode: "workspace-write".into(),
             reasoning_effort: None,
         }
     }
@@ -77,7 +77,7 @@ fn validate_sandbox_mode(raw: &str) -> &'static str {
         .iter()
         .copied()
         .find(|m| *m == trimmed)
-        .unwrap_or("danger-full-access")
+        .unwrap_or("workspace-write")
 }
 
 fn validate_effort(raw: Option<&str>) -> Option<&'static str> {

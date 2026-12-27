@@ -2,6 +2,8 @@ package com.prb.cc;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -11,9 +13,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -21,6 +25,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * Thin native Android WebView shell hosting the Prabu Code local workbench.
@@ -28,16 +34,25 @@ import java.security.SecureRandom;
 public class MainActivity extends Activity {
     private static final int REQ_PICK_FOLDER = 2001;
     private static final int REQ_INSTALL_UNKNOWN_APPS = 2002;
+    private static final int REQ_FILE_CHOOSER = 2003;
+    private static final int REQ_VOICE_DICTATION = 2004;
     private static final String PREFS_UI = "prabu_ui_prefs";
     private static final String KEY_THEME = "resolved_theme";
     private static final String LOOPBACK_ORIGIN = "http://" + PrabuService.DAEMON_HOST + ":" + PrabuService.DAEMON_PORT;
+
+    private static volatile boolean foreground = false;
 
     private WebView webView;
     private SecretVault vault;
     private String hostToken;
     private String capToken;
     private String pendingApkFileName;
+    private ValueCallback<Uri[]> filePathCallback;
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    public static boolean isForeground() {
+        return foreground;
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -68,10 +83,44 @@ public class MainActivity extends Activity {
         ws.setMediaPlaybackRequiresUserGesture(false);
 
         webView.addJavascriptInterface(new HostBridge(), "PrabuHost");
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> callback,
+                    FileChooserParams params
+            ) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                    filePathCallback = null;
+                }
+                filePathCallback = callback;
+                Intent intent;
+                try {
+                    intent = params.createIntent();
+                } catch (Exception e) {
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("image/*");
+                }
+                try {
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (ActivityNotFoundException e) {
+                    if (filePathCallback != null) {
+                        filePathCallback.onReceiveValue(null);
+                        filePathCallback = null;
+                    }
+                    return false;
+                }
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (!request.isForMainFrame()) {
+                    return false;
+                }
                 Uri uri = request.getUrl();
                 if (uri != null && PrabuService.DAEMON_HOST.equals(uri.getHost())) {
                     return false;
@@ -87,6 +136,8 @@ public class MainActivity extends Activity {
                 if (url != null && url.startsWith(LOOPBACK_ORIGIN)) {
                     String js = "window.__PRABU_TOKEN__=" + quoteJs(hostToken)
                             + ";window.__PRABU_CAP__=" + quoteJs(capToken)
+                            + ";if(window.history&&window.location.search.indexOf('token=')!==-1){"
+                            + "window.history.replaceState({},'',window.location.pathname);}"
                             + ";fetch('/api/auth/session',{method:'POST',headers:{'Content-Type':'application/json'},"
                             + "body:JSON.stringify({token:" + quoteJs(hostToken) + "})}).finally(function(){"
                             + "window.dispatchEvent(new CustomEvent('prabu:host-resume'));});";
@@ -113,10 +164,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        foreground = true;
+        PrabuService.cancelAttentionNotification(this);
         if (webView != null) {
             webView.onResume();
             webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('prabu:host-resume'));", null);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        foreground = false;
+        super.onPause();
     }
 
     @Override
@@ -151,6 +210,28 @@ public class MainActivity extends Activity {
             pendingApkFileName = null;
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
                 launchApkInstaller(targetApk);
+            }
+        } else if (requestCode == REQ_FILE_CHOOSER) {
+            if (filePathCallback == null) return;
+            Uri[] results = null;
+            if (resultCode == RESULT_OK && data != null) {
+                ClipData clip = data.getClipData();
+                if (clip != null && clip.getItemCount() > 0) {
+                    results = new Uri[clip.getItemCount()];
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        results[i] = clip.getItemAt(i).getUri();
+                    }
+                } else {
+                    results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                }
+            }
+            filePathCallback.onReceiveValue(results);
+            filePathCallback = null;
+        } else if (requestCode == REQ_VOICE_DICTATION && resultCode == RESULT_OK && data != null && webView != null) {
+            ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
+                String js = "window.dispatchEvent(new CustomEvent('prabu:voice-result',{detail:" + quoteJs(matches.get(0).trim()) + "}));";
+                webView.evaluateJavascript(js, null);
             }
         }
     }
@@ -296,6 +377,39 @@ public class MainActivity extends Activity {
             }
             handler.post(() -> launchApkInstaller(fileName));
             return "started";
+        }
+
+        @JavascriptInterface
+        public boolean hasVoiceDictation(String cap) {
+            if (!checkCap(cap)) return false;
+            try {
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                return i.resolveActivity(getPackageManager()) != null;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean startVoiceDictation(String cap, String languageTag) {
+            if (!checkCap(cap)) return false;
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            String lang = (languageTag != null && !languageTag.trim().isEmpty())
+                    ? languageTag.trim()
+                    : Locale.getDefault().toLanguageTag();
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+            i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your prompt…");
+            if (i.resolveActivity(getPackageManager()) == null) {
+                return false;
+            }
+            handler.post(() -> {
+                try {
+                    startActivityForResult(i, REQ_VOICE_DICTATION);
+                } catch (ActivityNotFoundException ignored) {
+                }
+            });
+            return true;
         }
     }
 
