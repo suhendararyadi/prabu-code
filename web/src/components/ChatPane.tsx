@@ -164,7 +164,8 @@ interface ChatPaneProps {
   }) => void;
   onOpenClaudeSettings: () => void;
   onComposerDraftChange: (val: string) => void;
-  onSendPrompt: (text: string) => void;
+  onSendPrompt: (text: string, contextFrom?: string) => void;
+  contextSource: Session | null;
   onCancelTurn: () => void;
   onResolveApproval: (id: string, approved: boolean) => void;
   onJumpSession: (id: string) => void;
@@ -632,6 +633,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onOpenClaudeSettings,
   onComposerDraftChange,
   onSendPrompt,
+  contextSource,
   onCancelTurn,
   onResolveApproval,
   onJumpSession,
@@ -655,9 +657,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [startingQuick, setStartingQuick] = useState(false);
   const [attachments, setAttachments] = useState<Array<AttachmentInfo & { previewUrl: string }>>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [contextChoice, setContextChoice] = useState<"offered" | "added" | "dismissed">("offered");
   const [pickerDismissed, setPickerDismissed] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
   const [voiceListening, setVoiceListening] = useState(false);
+  useEffect(() => {
+    setContextChoice("offered");
+  }, [session?.id]);
+
   const draftRef = useRef(composerDraft);
   useEffect(() => {
     draftRef.current = composerDraft;
@@ -1005,7 +1012,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       }
       return;
     }
-    onSendPrompt(finalPrompt);
+    onSendPrompt(finalPrompt, contextChoice === "added" ? contextSource?.id : undefined);
+    setContextChoice("offered");
     onComposerDraftChange("");
     setIsNearBottom(true);
     window.requestAnimationFrame(() => {
@@ -1570,6 +1578,34 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <span className="mono truncate">{file.path}</span>
                 </button>
               ))}
+            </div>
+          )}
+
+          {session && contextSource && contextChoice !== "dismissed" && (
+            <div className="context-offer">
+              <ArrowRightLeft size={14} />
+              <span className="context-offer-text">
+                {contextChoice === "added"
+                  ? `Context from “${contextSource.title}” will be sent along`
+                  : `Bring context from “${contextSource.title}”?`}
+              </span>
+              {contextChoice === "offered" && (
+                <button
+                  type="button"
+                  className="btn-sm btn-secondary"
+                  onClick={() => setContextChoice("added")}
+                >
+                  Add
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setContextChoice(contextChoice === "added" ? "offered" : "dismissed")}
+                aria-label={contextChoice === "added" ? "Remove context" : "Dismiss"}
+              >
+                <X size={14} />
+              </button>
             </div>
           )}
 

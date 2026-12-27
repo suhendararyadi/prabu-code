@@ -602,10 +602,10 @@ export const api = {
         ? `/api/sessions/${id}/events?since_seq=${encodeURIComponent(String(sinceSeq))}&limit=250`
         : `/api/sessions/${id}/events?limit=250`
     ),
-  sendTurn: (id: string, prompt: string) =>
+  sendTurn: (id: string, prompt: string, contextFrom?: string) =>
     req<{ ok: boolean }>(`/api/sessions/${id}/turns`, {
       method: "POST",
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({ prompt, context_from: contextFrom }),
     }),
   cancelTurn: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}/cancel`, { method: "POST" }),
   spawnWorker: (

@@ -222,6 +222,34 @@ mod tests {
         assert!(packet.contains("Auth Worker"), "edited BOARD.md is included");
         assert!(!packet.contains("# Project Plan"), "untouched PLAN.md is left out");
 
+        // An existing session can take the worker's context along with a message
+        let send = |body: serde_json::Value| {
+            http.post(format!("{daemon_url}/api/sessions/sess-coord/turns"))
+                .bearer_auth(&tok)
+                .json(&body)
+                .send()
+        };
+        let unknown = send(json!({ "prompt": "Lanjutkan", "context_from": "nope" })).await.unwrap();
+        assert_eq!(unknown.status(), 400);
+        let sent = send(json!({ "prompt": "Lanjutkan", "context_from": worker.id })).await.unwrap();
+        assert_eq!(sent.status(), 200);
+        orchestrator::wait_for_sessions(&state, &["sess-coord".into()], 10).await.unwrap();
+        let events = db.list_events("sess-coord".into(), 50).await.unwrap();
+        let shown: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                prabu_core::CanonicalEventKind::UserMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["Lanjutkan"]);
+        assert!(events.iter().any(|e| matches!(&e.payload,
+            prabu_core::CanonicalEventKind::SystemNotice { text, .. }
+                if text.contains(&worker.title))));
+        assert!(events.iter().any(|e| matches!(&e.payload,
+            prabu_core::CanonicalEventKind::AssistantMessage { text }
+                if text.contains("Context From Another Session"))));
+
         // 5. Verify shared board updated when spawning worker
         let board_resp = http
             .get(format!("{daemon_url}/api/projects/{}/board/BOARD.md", proj.id))

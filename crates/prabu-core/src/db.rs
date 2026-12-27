@@ -517,6 +517,37 @@ impl DbHandle {
         .await
     }
 
+    pub async fn list_user_messages(&self, session_id: String) -> Result<Vec<CanonicalEvent>> {
+        self.run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, seq, payload_json, created_at FROM events
+                 WHERE session_id = ?1 AND json_extract(payload_json, '$.type') = 'user_message'
+                 ORDER BY seq ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![session_id], |row| {
+                    let payload_str: String = row.get(3)?;
+                    let payload = serde_json::from_str(&payload_str).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            3,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?;
+                    Ok(CanonicalEvent {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        seq: row.get(2)?,
+                        payload,
+                        created_at: parse_dt(&row.get::<_, String>(4)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     pub async fn list_events_since(
         &self,
         session_id: String,

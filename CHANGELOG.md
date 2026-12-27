@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Security
 - **API Keys Only Where Needed**: every engine, installer and agent command received all saved API keys. Claude Code, AGY, Codex, Kimi, MiniMax, DeepSeek and ZCode now get only their own provider's key, and package installs and commands run by Direct LLM agents get none. Engines that work with many providers (OpenCode, Kilo, Qwen, OpenClaw, Hermes) and terminals you open yourself still get all of them.
 
+### Added
+- **Bring Context Into an Open Chat**: when work has moved on in another session of the project, the composer offers to send that session's context along with your next message.
+
+### Fixed
+- **Handoff Goal**: a short opening message such as "read this session" is no longer used as the goal when there is something more specific, and handoffs from long sessions list the main requests along the way.
+- **Changed Files in Handoffs**: projects without Git now list files changed by shell commands too.
+- **Last Terminal Row**: it is no longer cut off by the key bar, and symbols such as `⏵` in Claude Code's status line are shown instead of a box.
+
 ## [1.2.3] - 2026-12-27
 
 ### Security
