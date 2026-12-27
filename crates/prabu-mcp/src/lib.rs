@@ -101,8 +101,14 @@ impl DaemonClient {
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("missing session_id"))?;
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20);
-                self.get_json(&format!("/api/sessions/{sid}/events?limit={limit}"))
-                    .await
+                let messages_only = args.get("messages_only").and_then(Value::as_bool);
+                let messages_only = messages_only.unwrap_or(false);
+                let max_chars = args.get("max_tool_chars").and_then(Value::as_u64);
+                let max_chars = max_chars.unwrap_or(2000);
+                self.get_json(&format!(
+                    "/api/sessions/{sid}/events?limit={limit}&messages_only={messages_only}&max_tool_chars={max_chars}"
+                ))
+                .await
             }
             "prabu_spawn_worker" => {
                 let sid = args
@@ -219,12 +225,14 @@ pub fn mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "prabu_session_read",
-            "description": "Read recent canonical events from another connected session.",
+            "description": "Read recent canonical events from another connected session. Use messages_only to follow the conversation without tool activity.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session_id": { "type": "string" },
-                    "limit": { "type": "integer", "default": 20 }
+                    "limit": { "type": "integer", "default": 20 },
+                    "messages_only": { "type": "boolean", "default": false, "description": "Only user and assistant messages" },
+                    "max_tool_chars": { "type": "integer", "default": 2000, "description": "Longer tool input and output is shortened" }
                 },
                 "required": ["session_id"]
             }

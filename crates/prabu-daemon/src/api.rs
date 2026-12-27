@@ -35,6 +35,8 @@ struct TokenQuery {
     path: Option<String>,
     q: Option<String>,
     since_seq: Option<i64>,
+    messages_only: Option<bool>,
+    max_tool_chars: Option<usize>,
 }
 
 /// Turns away agent tokens on every route the agent tools do not need. Handlers
@@ -1388,6 +1390,15 @@ async fn list_events(
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let res = if let Some(since_seq) = q.since_seq {
         state.db.list_events_since(id, since_seq, limit).await
+    } else if q.messages_only.is_some() || q.max_tool_chars.is_some() {
+        orchestrator::read_session_for_agent(
+            &state,
+            &id,
+            limit,
+            q.messages_only.unwrap_or(false),
+            q.max_tool_chars.unwrap_or(usize::MAX),
+        )
+        .await
     } else {
         state.db.list_events(id, limit).await
     };

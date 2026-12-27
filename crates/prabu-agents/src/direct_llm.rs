@@ -78,7 +78,12 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Read recent events from another connected session.",
             "parameters": {
                 "type": "object",
-                "properties": { "session_id": { "type": "string" }, "limit": { "type": "integer", "default": 20 } },
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "limit": { "type": "integer", "default": 20 },
+                    "messages_only": { "type": "boolean", "default": false },
+                    "max_tool_chars": { "type": "integer", "default": 2000 }
+                },
                 "required": ["session_id"]
             }
         }),

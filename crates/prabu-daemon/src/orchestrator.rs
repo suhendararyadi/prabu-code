@@ -1,5 +1,6 @@
 use crate::handoff::{
-    context_packet, digest_session, files_modified_since, is_brief, original_request, truncate_text, written_files,
+    context_packet, digest_session, files_modified_since, is_brief, original_request, shorten_strings,
+    truncate_text, written_files,
 };
 use crate::state::{
     engine_secret_keys, terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS,
@@ -24,12 +25,13 @@ use prabu_agents::{
     ToolExecutionResult, ToolExecutor,
 };
 use prabu_core::{
-    board, git, AgentKind, ApprovalItem, BridgeKind, CanonicalEventKind,
+    board, git, AgentKind, ApprovalItem, BridgeKind, CanonicalEvent, CanonicalEventKind,
     HandoffPacket, InterAgentMessage, Session, SessionStatus, Worktree,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -91,6 +93,45 @@ pub struct HandoffRequest {
 
 fn default_true() -> bool {
     true
+}
+
+/// Adds newly reported details to a recorded tool call. Returns whether anything changed.
+fn merge_tool_call(event: &mut CanonicalEvent, new_name: String, new_args: Value) -> bool {
+    let CanonicalEventKind::ToolCall { tool_name, args, .. } = &mut event.payload else {
+        return false;
+    };
+    let before = (tool_name.clone(), args.clone());
+    *tool_name = new_name;
+    match (args.as_object_mut(), new_args) {
+        (Some(args), Value::Object(new_args)) => args.extend(new_args),
+        (None, new_args) if !new_args.is_null() => *args = new_args,
+        _ => {}
+    }
+    before != (tool_name.clone(), args.clone())
+}
+
+/// What an agent sees of another session: long tool input and output is shortened so that
+/// reading a session does not use up the reader's context.
+pub async fn read_session_for_agent(
+    state: &AppState,
+    session_id: &str,
+    limit: usize,
+    messages_only: bool,
+    max_tool_chars: usize,
+) -> Result<Vec<CanonicalEvent>> {
+    let mut events = if messages_only {
+        state.db.list_messages(session_id.to_string(), limit).await?
+    } else {
+        state.db.list_events(session_id.to_string(), limit).await?
+    };
+    for event in &mut events {
+        match &mut event.payload {
+            CanonicalEventKind::ToolCall { args, .. } => shorten_strings(args, max_tool_chars),
+            CanonicalEventKind::ToolResult { output, .. } => truncate_text(output, max_tool_chars),
+            _ => {}
+        }
+    }
+    Ok(events)
 }
 
 pub async fn append_and_emit(
@@ -269,6 +310,9 @@ pub async fn start_turn(
         let mut text_buf = String::new();
         let mut think_buf = String::new();
         let mut final_status = SessionStatus::Done;
+        // Tool calls without a result yet. ACP agents report a call again as its details
+        // arrive, which updates the recorded event instead of adding another.
+        let mut open_calls: HashMap<String, CanonicalEvent> = HashMap::new();
 
         while let Some(ev) = ev_rx.recv().await {
             match ev {
@@ -360,16 +404,27 @@ pub async fn start_turn(
                 } => {
                     flush_buffers(&state_for_stream, &sid_for_stream, &mut think_buf, &mut text_buf)
                         .await;
-                    let _ = append_and_emit(
-                        &state_for_stream,
-                        &sid_for_stream,
-                        CanonicalEventKind::ToolCall {
-                            call_id,
-                            tool_name,
-                            args,
-                        },
-                    )
-                    .await;
+                    if let Some(event) = open_calls.get_mut(&call_id) {
+                        if merge_tool_call(event, tool_name, args)
+                            && state_for_stream.db.update_event(event.clone()).await.is_ok()
+                        {
+                            state_for_stream.emit(WsBroadcast::EventAppended {
+                                event: event.clone(),
+                            });
+                        }
+                        continue;
+                    }
+                    let payload = CanonicalEventKind::ToolCall {
+                        call_id: call_id.clone(),
+                        tool_name,
+                        args,
+                    };
+                    let appended =
+                        state_for_stream.db.append_event(sid_for_stream.clone(), payload).await;
+                    if let Ok(event) = appended {
+                        open_calls.insert(call_id, event.clone());
+                        state_for_stream.emit(WsBroadcast::EventAppended { event });
+                    }
                 }
                 AgentStreamEvent::ToolResult {
                     call_id,
@@ -377,6 +432,7 @@ pub async fn start_turn(
                     output,
                     is_error,
                 } => {
+                    open_calls.remove(&call_id);
                     let _ = append_and_emit(
                         &state_for_stream,
                         &sid_for_stream,
@@ -2058,7 +2114,16 @@ impl DaemonToolExecutor {
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("missing session_id"))?;
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-                let events = self.state.db.list_events(sid.to_string(), limit).await?;
+                let messages_only = args.get("messages_only").and_then(Value::as_bool);
+                let max_chars = args.get("max_tool_chars").and_then(Value::as_u64);
+                let events = read_session_for_agent(
+                    &self.state,
+                    sid,
+                    limit,
+                    messages_only.unwrap_or(false),
+                    max_chars.unwrap_or(2000) as usize,
+                )
+                .await?;
                 Ok(serde_json::to_string_pretty(&events)?)
             }
             "prabu_spawn_worker" => {
