@@ -4,7 +4,7 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-27
 
 ### Security
 - **API Keys Only Where Needed**: every engine, installer and agent command received all saved API keys. Claude Code, AGY, Codex, Kimi, MiniMax, DeepSeek and ZCode now get only their own provider's key, and package installs and commands run by Direct LLM agents get none. Engines that work with many providers (OpenCode, Kilo, Qwen, OpenClaw, Hermes) and terminals you open yourself still get all of them.
