@@ -1,0 +1,29 @@
+# Build artifacts
+target/
+build/
+android/build/
+dist/
+node_modules/
+web/node_modules/
+web/dist/
+
+# Signing keys & secrets (never commit)
+keys/
+*.jks
+*.keystore
+.env
+.env.*
+
+# Binaries & packages
+*.apk
+*.idsig
+*.tar.gz
+
+# Local runtime state
+prabu-data/
+.prabu/
+
+# OS & logs
+*.log
+.DS_Store
+Thumbs.db

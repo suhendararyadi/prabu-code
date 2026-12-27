@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0D0D0D"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Geometric P (x=22..48.7, y=34..74) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,34h15.5c6.8,0 11.2,4.4 11.2,11.3s-4.4,11.3 -11.2,11.3h-8V74h-7.5V34zM29.5,41.2v8.4h7.3c2.8,0 4.6,-1.6 4.6,-4.2s-1.8,-4.2 -4.6,-4.2H29.5z" />
+    <!-- Geometric C (x=53.5..85.1, y=34..74) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M85.1,39.9A18.5,20 0 1,0 85.1,68.1L79.8,62.8A11,12.5 0 1,1 79.8,45.2Z" />
+</vector>

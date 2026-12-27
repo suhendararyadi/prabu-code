@@ -1,0 +1,89 @@
+name: Release OTA
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      skip_apk:
+        description: "Publish Web UI Hot-OTA bundle only (no APK)"
+        type: boolean
+        default: false
+      notes:
+        description: "Release notes"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install build-tools 35, platform 35, and NDK
+        if: ${{ inputs.skip_apk != true }}
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      # Configure these 4 repository secrets so APK releases keep the same signature
+      # for seamless in-place OTA updates:
+      #   PRABU_KEYSTORE_BASE64, PRABU_KEY_ALIAS, PRABU_KEYSTORE_PASS, PRABU_KEY_PASS
+      - name: Decode signing keystore
+        if: ${{ inputs.skip_apk != true }}
+        env:
+          PRABU_KEYSTORE_BASE64: ${{ secrets.PRABU_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$PRABU_KEYSTORE_BASE64" ]; then
+            echo "ERROR: Missing PRABU_KEYSTORE_BASE64 secret. Refusing to sign public release with a random key." >&2
+            exit 1
+          fi
+          mkdir -p keys
+          echo "$PRABU_KEYSTORE_BASE64" | base64 -d > keys/prabu-dev.jks
+
+      - name: Build OTA artifacts
+        env:
+          PRABU_REQUIRE_KEYSTORE: ${{ inputs.skip_apk != true && '1' || '0' }}
+          PRABU_KEY_ALIAS: ${{ secrets.PRABU_KEY_ALIAS }}
+          PRABU_KEYSTORE_PASS: ${{ secrets.PRABU_KEYSTORE_PASS }}
+          PRABU_KEY_PASS: ${{ secrets.PRABU_KEY_PASS }}
+        run: |
+          ARGS=(--repo "$GITHUB_REPOSITORY")
+          if [ -n "${{ inputs.notes }}" ]; then
+            ARGS+=(--notes "${{ inputs.notes }}")
+          fi
+          if [ "${{ inputs.skip_apk }}" = "true" ]; then
+            ARGS+=(--skip-apk)
+          fi
+          bash scripts/build-ota.sh "${ARGS[@]}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/PrabuCode-v*-arm64.apk
+            dist/prabu-web-v*.tar.gz
+            dist/manifest.json

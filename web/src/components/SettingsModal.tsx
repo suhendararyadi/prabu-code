@@ -1,0 +1,1167 @@
+import React, { useEffect, useState } from "react";
+import {
+  Cpu,
+  Download,
+  Package,
+  RefreshCw,
+  SlidersHorizontal,
+  TerminalSquare,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  api,
+  BridgeConfig,
+  DaemonInfo,
+  deleteHostSecret,
+  InstalledPkg,
+  installHostApk,
+  NativeAgyStatus,
+  NativeClaudeStatus,
+  NativeCodexStatus,
+  OtaCheckResult,
+  OtaProgressEvent,
+  OtaStatus,
+  PkgPreset,
+  PkgRecord,
+  reloadHostWebApp,
+  saveHostSecret,
+  ThemePreference,
+} from "../api/client";
+
+export type SettingsTab = "engines" | "packages" | "system";
+
+interface SettingsModalProps {
+  initialTab?: SettingsTab;
+  themePref: ThemePreference;
+  onChangeThemePref: (pref: ThemePreference) => void;
+  pkgDoneTick: number;
+  onClose: () => void;
+  pkgLogs: string[];
+  onClearPkgLogs: () => void;
+  onBridgesChanged: (list: BridgeConfig[]) => void;
+  onStartNativeClaudeSession: () => Promise<void>;
+  onStartOpenCodeSession: () => Promise<void>;
+  onStartAgySession: () => Promise<void>;
+  onStartCodexSession: () => Promise<void>;
+  otaStatus: OtaStatus | null;
+  otaCheck: OtaCheckResult | null;
+  otaProgress: OtaProgressEvent | null;
+  onOtaStatusChange: (s: OtaStatus) => void;
+  onOtaCheckChange: (c: OtaCheckResult | null) => void;
+  onOtaNotify: (msg: string) => void;
+}
+
+const SECRET_FIELDS = [
+  { key: "ANTHROPIC_API_KEY", label: "Anthropic", desc: "Claude API key" },
+  { key: "GEMINI_API_KEY", label: "Google Gemini", desc: "Gemini API key (used by Direct LLM and AGY)" },
+  { key: "OPENAI_API_KEY", label: "OpenAI", desc: "OpenAI API key" },
+  { key: "OPENROUTER_API_KEY", label: "OpenRouter", desc: "Multi-provider API key" },
+  { key: "OLLAMA_HOST", label: "Ollama", desc: "e.g. http://127.0.0.1:11434" },
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  initialTab = "engines",
+  themePref,
+  onChangeThemePref,
+  pkgDoneTick,
+  onClose,
+  pkgLogs,
+  onClearPkgLogs,
+  onBridgesChanged,
+  onStartNativeClaudeSession,
+  onStartOpenCodeSession,
+  onStartAgySession,
+  onStartCodexSession,
+  otaStatus,
+  otaCheck,
+  otaProgress,
+  onOtaStatusChange,
+  onOtaCheckChange,
+  onOtaNotify,
+}) => {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [info, setInfo] = useState<DaemonInfo | null>(null);
+  const [claudeStatus, setClaudeStatus] = useState<NativeClaudeStatus | null>(null);
+  const [agyStatus, setAgyStatus] = useState<NativeAgyStatus | null>(null);
+  const [codexStatus, setCodexStatus] = useState<NativeCodexStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [secretsStatus, setSecretsStatus] = useState<
+    Record<string, { configured: boolean; hint: string }>
+  >({});
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
+  const [secretMsg, setSecretMsg] = useState("");
+  const [secretErr, setSecretErr] = useState("");
+
+  const [presets, setPresets] = useState<PkgPreset[]>([]);
+  const [installed, setInstalled] = useState<InstalledPkg[]>([]);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchResults, setSearchResults] = useState<PkgRecord[]>([]);
+  const [pkgMsg, setPkgMsg] = useState("");
+
+  const [bridges, setBridges] = useState<BridgeConfig[]>([]);
+  const [showSshForm, setShowSshForm] = useState(false);
+  const [bridgeName, setBridgeName] = useState("Dev Server SSH");
+  const [bridgeKind, setBridgeKind] = useState<BridgeConfig["kind"]>("ssh_host");
+  const [bridgeHost, setBridgeHost] = useState("");
+  const [bridgePort, setBridgePort] = useState(22);
+  const [bridgeUser, setBridgeUser] = useState("");
+  const [bridgeWorkdir, setBridgeWorkdir] = useState("~");
+  const [bridgeCmd, setBridgeCmd] = useState("claude");
+  const [bridgeErr, setBridgeErr] = useState("");
+
+  const [maxWorkers, setMaxWorkers] = useState(3);
+  const [sysMsg, setSysMsg] = useState("");
+  const [sysErr, setSysErr] = useState("");
+
+  const [otaFeedDraft, setOtaFeedDraft] = useState(otaStatus?.feed_url || "");
+  const [otaAutoCheck, setOtaAutoCheck] = useState(otaStatus?.auto_check ?? true);
+  const [otaBusy, setOtaBusy] = useState(false);
+  const [otaMsg, setOtaMsg] = useState("");
+  const [otaErr, setOtaErr] = useState("");
+
+  useEffect(() => {
+    if (otaStatus) {
+      setOtaFeedDraft(otaStatus.feed_url || "");
+      setOtaAutoCheck(otaStatus.auto_check);
+    }
+  }, [otaStatus]);
+
+  const handleSaveOtaConfig = async () => {
+    setOtaBusy(true);
+    setOtaErr("");
+    setOtaMsg("");
+    try {
+      const updated = await api.otaUpdateConfig({
+        feed_url: otaFeedDraft.trim(),
+        auto_check: otaAutoCheck,
+      });
+      onOtaStatusChange(updated);
+      onOtaCheckChange(updated.last_check);
+      setOtaMsg(updated.feed_url ? "Update feed saved." : "Update feed cleared.");
+    } catch (e: unknown) {
+      setOtaErr(e instanceof Error ? e.message : "Failed saving update feed");
+    } finally {
+      setOtaBusy(false);
+    }
+  };
+
+  const handleToggleOtaAutoCheck = async (next: boolean) => {
+    try {
+      const updated = await api.otaUpdateConfig({ auto_check: next });
+      onOtaStatusChange(updated);
+    } catch (e: unknown) {
+      setOtaErr(e instanceof Error ? e.message : "Failed saving auto-check preference");
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setOtaBusy(true);
+    setOtaErr("");
+    setOtaMsg("");
+    try {
+      const feed = otaFeedDraft.trim();
+      if (feed && feed !== (otaStatus?.feed_url || "")) {
+        const saved = await api.otaUpdateConfig({ feed_url: feed, auto_check: otaAutoCheck });
+        onOtaStatusChange(saved);
+      }
+      const res = await api.otaCheck(feed || undefined);
+      onOtaCheckChange(res);
+      const updated = await api.otaStatus();
+      onOtaStatusChange(updated);
+      if (!res.web_update_available && !res.app_update_available && !res.web_requires_app_update) {
+        setOtaMsg("You are already on the latest version.");
+      }
+    } catch (e: unknown) {
+      setOtaErr(e instanceof Error ? e.message : "Failed checking for updates");
+    } finally {
+      setOtaBusy(false);
+    }
+  };
+
+  const handleApplyWebOta = async () => {
+    setOtaBusy(true);
+    setOtaErr("");
+    setOtaMsg("");
+    try {
+      const res = await api.otaApplyWeb();
+      onOtaNotify(`Web UI updated to v${res.web_version}. Reloading…`);
+      window.setTimeout(() => reloadHostWebApp(), 350);
+    } catch (e: unknown) {
+      setOtaErr(e instanceof Error ? e.message : "Failed applying Web UI update");
+      setOtaBusy(false);
+    }
+  };
+
+  const handleRollbackWeb = async () => {
+    setOtaBusy(true);
+    setOtaErr("");
+    setOtaMsg("");
+    try {
+      const res = await api.otaRollbackWeb();
+      onOtaNotify(`Rolled back Web UI to v${res.web_version}. Reloading…`);
+      window.setTimeout(() => reloadHostWebApp(), 350);
+    } catch (e: unknown) {
+      setOtaErr(e instanceof Error ? e.message : "Failed rolling back Web UI");
+      setOtaBusy(false);
+    }
+  };
+
+  const handleDownloadAndInstallApk = async () => {
+    setOtaBusy(true);
+    setOtaErr("");
+    setOtaMsg("");
+    try {
+      const infoRes = await api.otaDownloadApk();
+      const updated = await api.otaStatus();
+      onOtaStatusChange(updated);
+      const action = installHostApk(infoRes.file_name);
+      if (action === "started") {
+        setOtaMsg(`Opening Android installer for v${infoRes.version}…`);
+      } else if (action === "needs_permission") {
+        setOtaMsg(
+          "Enable 'Allow from this source' in Android Settings — the update will open automatically when you return."
+        );
+      } else if (action === "not_found") {
+        setOtaErr("Downloaded APK was not found by the Android installer.");
+      } else {
+        setOtaMsg(`APK verified & saved as ${infoRes.file_name} in data/updates/.`);
+      }
+    } catch (e: unknown) {
+      setOtaErr(e instanceof Error ? e.message : "Failed downloading APK update");
+    } finally {
+      setOtaBusy(false);
+    }
+  };
+
+  const loadAll = async () => {
+    try {
+      const [i, sec, cat, br, set, cn, ag, cx] = await Promise.all([
+        api.getInfo(),
+        api.getSecrets(),
+        api.pkgCatalog(),
+        api.listBridges(),
+        api.getSettings(),
+        api.getNativeClaudeStatus(),
+        api.getNativeAgyStatus(),
+        api.getNativeCodexStatus(),
+      ]);
+      setInfo(i);
+      setSecretsStatus(sec);
+      setPresets(cat.presets);
+      setInstalled(cat.installed);
+      setBridges(br);
+      setMaxWorkers(set.max_workers);
+      setClaudeStatus(cn);
+      setAgyStatus(ag);
+      setCodexStatus(cx);
+    } catch {
+      // ignore transient refresh failure
+    }
+  };
+
+  const refreshEngineStatuses = async () => {
+    try {
+      const [i, cn, ag, cx] = await Promise.all([
+        api.getInfo(),
+        api.getNativeClaudeStatus(),
+        api.getNativeAgyStatus(),
+        api.getNativeCodexStatus(),
+      ]);
+      setInfo(i);
+      setClaudeStatus(cn);
+      setAgyStatus(ag);
+      setCodexStatus(cx);
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : "Failed to refresh engine status");
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, [pkgDoneTick]);
+
+  const handleInstallNativeClaude = async () => {
+    onClearPkgLogs();
+    setPkgMsg("Downloading official Claude Code binary…");
+    try {
+      await api.installNativeClaude();
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : "Download failed");
+    }
+  };
+
+  const handleInstallNativeAgy = async () => {
+    onClearPkgLogs();
+    setPkgMsg("Downloading official AGY CLI binary…");
+    try {
+      await api.installNativeAgy();
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : "Download failed");
+    }
+  };
+
+  const handleInstallNativeCodex = async () => {
+    onClearPkgLogs();
+    setPkgMsg("Downloading official Codex CLI binary…");
+    try {
+      await api.installNativeCodex();
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : "Download failed");
+    }
+  };
+
+  const saveSecretKey = async (key: string) => {
+    const val = (secretDrafts[key] || "").trim();
+    if (!val) return;
+    setSecretErr("");
+    try {
+      const savedInAndroid = saveHostSecret(key, val);
+      const updated = await api.updateSecrets({ [key]: val });
+      setSecretsStatus(updated);
+      setSecretDrafts((d) => ({ ...d, [key]: "" }));
+      setSecretMsg(
+        savedInAndroid
+          ? `${key} saved to AndroidKeyStore.`
+          : `${key} updated in daemon memory.`
+      );
+      window.setTimeout(() => setSecretMsg(""), 3000);
+    } catch (e: unknown) {
+      setSecretErr(e instanceof Error ? e.message : `Failed saving ${key}`);
+    }
+  };
+
+  const clearSecretKey = async (key: string) => {
+    setSecretErr("");
+    try {
+      deleteHostSecret(key);
+      const updated = await api.updateSecrets({ [key]: "" });
+      setSecretsStatus(updated);
+      setSecretMsg(`${key} removed.`);
+      window.setTimeout(() => setSecretMsg(""), 2500);
+    } catch (e: unknown) {
+      setSecretErr(e instanceof Error ? e.message : `Failed clearing ${key}`);
+    }
+  };
+
+  const handlePkgUpdate = async () => {
+    setPkgMsg("Updating package index…");
+    try {
+      const res = await api.pkgUpdate();
+      setPkgMsg(`Indexed ${res.packages_indexed} ARM64 packages.`);
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : "Update failed");
+    }
+  };
+
+  const handlePkgInstall = async (pkgs: string[]) => {
+    onClearPkgLogs();
+    setPkgMsg(`Installing ${pkgs.join(", ")}…`);
+    try {
+      await api.pkgInstall(pkgs);
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : "Install failed");
+    }
+  };
+
+  const handlePkgSearch = async () => {
+    try {
+      setSearchResults(await api.pkgSearch(searchQ));
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : "Search failed (update index first)");
+    }
+  };
+
+  const handleSaveBridge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBridgeErr("");
+    try {
+      await api.upsertBridge({
+        name: bridgeName.trim(),
+        kind: bridgeKind,
+        host: bridgeHost.trim(),
+        port: Number(bridgePort) || 22,
+        username: bridgeUser.trim(),
+        distro: "",
+        remote_workdir: bridgeWorkdir.trim() || "~",
+        command: bridgeCmd.trim() || "claude",
+      });
+      const list = await api.listBridges();
+      setBridges(list);
+      onBridgesChanged(list);
+      setShowSshForm(false);
+    } catch (e: unknown) {
+      setBridgeErr(e instanceof Error ? e.message : "Failed saving host");
+    }
+  };
+
+  const handleDeleteBridge = async (id: string) => {
+    setBridgeErr("");
+    try {
+      await api.deleteBridge(id);
+      const list = await api.listBridges();
+      setBridges(list);
+      onBridgesChanged(list);
+    } catch (e: unknown) {
+      setBridgeErr(e instanceof Error ? e.message : "Failed deleting host");
+    }
+  };
+
+  const handleSaveWorkers = async () => {
+    setSysErr("");
+    try {
+      const res = await api.updateSettings({ max_workers: maxWorkers });
+      setMaxWorkers(res.max_workers);
+      setSysMsg(`Concurrency limit set to ${res.max_workers}.`);
+      window.setTimeout(() => setSysMsg(""), 2500);
+    } catch (e: unknown) {
+      setSysErr(e instanceof Error ? e.message : "Failed updating settings");
+    }
+  };
+
+  const runSessionStarter = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop sheet-responsive" onClick={onClose}>
+      <div className="modal modal-wide modal-settings" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-handle-wrap" aria-hidden="true">
+          <div className="sheet-handle" />
+        </div>
+        <div className="modal-head">
+          <div className="modal-title">
+            <span>Settings</span>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="settings-tabs">
+          <button
+            className={tab === "engines" ? "active" : ""}
+            onClick={() => setTab("engines")}
+          >
+            <SlidersHorizontal size={14} /> Engines
+          </button>
+          <button
+            className={tab === "packages" ? "active" : ""}
+            onClick={() => setTab("packages")}
+          >
+            <Package size={14} /> Packages
+          </button>
+          <button
+            className={tab === "system" ? "active" : ""}
+            onClick={() => setTab("system")}
+          >
+            <Cpu size={14} /> System
+          </button>
+        </div>
+
+        <div className="modal-body settings-scroll">
+          {tab === "engines" && (
+            <div className="settings-stack">
+              <div className="section-split-head">
+                <span>Native CLI Engines</span>
+                <button
+                  className="text-btn"
+                  type="button"
+                  onClick={refreshEngineStatuses}
+                  aria-label="Refresh engine statuses"
+                >
+                  <RefreshCw size={13} /> Refresh
+                </button>
+              </div>
+
+              {pkgMsg && <div className="inspector-banner">{pkgMsg}</div>}
+
+              {/* 1. Claude Code */}
+              <div className="engine-card">
+                <div className="engine-card-head">
+                  <div>
+                    <div className="engine-card-title">Claude Code</div>
+                    <div className="engine-card-sub">
+                      Official Linux ARM64 binary executed via native <code>glibc</code>.
+                    </div>
+                  </div>
+                  <span className={`status-pill ${claudeStatus?.claude_installed ? "ok" : ""}`}>
+                    {claudeStatus?.claude_installed
+                      ? `v${claudeStatus.claude_version || "ready"}`
+                      : "Not installed"}
+                  </span>
+                </div>
+                <div className="status-pill-row">
+                  <span
+                    className={`status-pill ${
+                      claudeStatus?.glibc_installed && claudeStatus?.bash_installed ? "ok" : ""
+                    }`}
+                  >
+                    glibc + bash:{" "}
+                    {claudeStatus?.glibc_installed && claudeStatus?.bash_installed
+                      ? "Ready"
+                      : claudeStatus?.glibc_installed
+                      ? "glibc only"
+                      : "Missing"}
+                  </span>
+                  <span className={`status-pill ${claudeStatus?.dns_configured ? "ok" : ""}`}>
+                    DNS: {claudeStatus?.dns_configured ? "Ready" : "Missing"}
+                  </span>
+                </div>
+                {claudeStatus?.claude_sha256 && (
+                  <div className="sha-row mono">
+                    SHA-256: {claudeStatus.claude_sha256.slice(0, 24)}…
+                  </div>
+                )}
+                <div className="engine-actions">
+                  <button
+                    type="button"
+                    className={`btn-sm ${
+                      claudeStatus?.glibc_installed && claudeStatus?.bash_installed
+                        ? "btn-secondary"
+                        : "btn-primary"
+                    }`}
+                    onClick={() => handlePkgInstall(["glibc", "bash"])}
+                  >
+                    <Download size={12} /> Install glibc + bash
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-sm ${
+                      claudeStatus?.glibc_installed && !claudeStatus?.claude_installed
+                        ? "btn-primary"
+                        : "btn-secondary"
+                    }`}
+                    onClick={handleInstallNativeClaude}
+                  >
+                    <Download size={12} /> {claudeStatus?.claude_installed ? "Update" : "Install"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm btn-secondary"
+                    disabled={busy || !claudeStatus?.claude_installed}
+                    onClick={() => runSessionStarter(onStartNativeClaudeSession)}
+                  >
+                    <TerminalSquare size={12} /> New Session
+                  </button>
+                </div>
+                <div className="engine-note">
+                  Run <code>claude</code> in Term to sign in. OAuth credentials in <code>~/.claude/</code> take precedence over API keys.
+                </div>
+              </div>
+
+              {/* 2. OpenCode */}
+              <div className="engine-card">
+                <div className="engine-card-head">
+                  <div>
+                    <div className="engine-card-title">OpenCode</div>
+                    <div className="engine-card-sub">
+                      Native Bionic ARM64 ACP v1 and TUI binary.
+                    </div>
+                  </div>
+                  <span className={`status-pill ${info?.opencode_available ? "ok" : ""}`}>
+                    {info?.opencode_available ? "Installed" : "Not installed"}
+                  </span>
+                </div>
+                <div className="engine-actions">
+                  <button
+                    type="button"
+                    className={`btn-sm ${info?.opencode_available ? "btn-secondary" : "btn-primary"}`}
+                    onClick={() => handlePkgInstall(["opencode"])}
+                  >
+                    <Download size={12} /> {info?.opencode_available ? "Update" : "Install"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm btn-secondary"
+                    disabled={busy || !info?.opencode_available}
+                    onClick={() => runSessionStarter(onStartOpenCodeSession)}
+                  >
+                    <TerminalSquare size={12} /> New Session
+                  </button>
+                </div>
+                <div className="engine-note">
+                  Runs OpenCode ACP v1 and TUI with free promo models or API keys below.
+                </div>
+              </div>
+
+              {/* 3. AGY CLI */}
+              <div className="engine-card">
+                <div className="engine-card-head">
+                  <div>
+                    <div className="engine-card-title">AGY CLI</div>
+                    <div className="engine-card-sub">
+                      Official Google Antigravity CLI (<code>{agyStatus?.platform || "android_arm64"}</code>) via ACP v1 and TUI.
+                    </div>
+                  </div>
+                  <span className={`status-pill ${agyStatus?.installed ? "ok" : ""}`}>
+                    {agyStatus?.installed ? `v${agyStatus.version || "ready"}` : "Not installed"}
+                  </span>
+                </div>
+                {agyStatus?.sha512 && (
+                  <div className="sha-row mono">
+                    SHA-512: {agyStatus.sha512.slice(0, 24)}…
+                  </div>
+                )}
+                <div className="engine-actions">
+                  <button
+                    type="button"
+                    className={`btn-sm ${agyStatus?.installed ? "btn-secondary" : "btn-primary"}`}
+                    onClick={handleInstallNativeAgy}
+                  >
+                    <Download size={12} /> {agyStatus?.installed ? "Update AGY CLI" : "Install AGY CLI"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm btn-secondary"
+                    disabled={busy || !agyStatus?.installed}
+                    onClick={() => runSessionStarter(onStartAgySession)}
+                  >
+                    <TerminalSquare size={12} /> New Session
+                  </button>
+                </div>
+                <div className="engine-note">
+                  Run <code>agy login</code> in Term, or configure <code>GEMINI_API_KEY</code> below.
+                </div>
+              </div>
+
+              {/* 4. Codex CLI */}
+              <div className="engine-card">
+                <div className="engine-card-head">
+                  <div>
+                    <div className="engine-card-title">Codex CLI</div>
+                    <div className="engine-card-sub">
+                      Official OpenAI Codex static binary (<code>{codexStatus?.platform || "aarch64-unknown-linux-musl"}</code>).
+                    </div>
+                  </div>
+                  <span className={`status-pill ${codexStatus?.installed ? "ok" : ""}`}>
+                    {codexStatus?.installed ? `v${codexStatus.version || "ready"}` : "Not installed"}
+                  </span>
+                </div>
+                {codexStatus?.sha256 && (
+                  <div className="sha-row mono">
+                    SHA-256: {codexStatus.sha256.slice(0, 24)}…
+                  </div>
+                )}
+                <div className="engine-actions">
+                  <button
+                    type="button"
+                    className={`btn-sm ${codexStatus?.installed ? "btn-secondary" : "btn-primary"}`}
+                    onClick={handleInstallNativeCodex}
+                  >
+                    <Download size={12} /> {codexStatus?.installed ? "Update Codex CLI" : "Install Codex CLI"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm btn-secondary"
+                    disabled={busy || !codexStatus?.installed}
+                    onClick={() => runSessionStarter(onStartCodexSession)}
+                  >
+                    <TerminalSquare size={12} /> New Session
+                  </button>
+                </div>
+                <div className="engine-note">
+                  Run <code>codex login</code> in Term, or configure <code>OPENAI_API_KEY</code> below.
+                </div>
+              </div>
+
+              {pkgLogs.length > 0 && (
+                <pre className="pkg-log-box">{pkgLogs.join("\n")}</pre>
+              )}
+
+              <div className="section-split-head">
+                <span className="section-label">API Providers</span>
+              </div>
+              <p className="modal-desc">
+                API keys are stored encrypted with AndroidKeyStore (AES-256-GCM) and kept in memory by the local daemon.
+              </p>
+              {secretMsg && <div className="inspector-banner">{secretMsg}</div>}
+              {secretErr && <div className="error-banner">{secretErr}</div>}
+
+              <div className="settings-group">
+                {SECRET_FIELDS.map((f) => {
+                  const st = secretsStatus[f.key];
+                  return (
+                    <div key={f.key} className="provider-row">
+                      <div className="provider-meta">
+                        <div className="provider-title-line">
+                          <span className="provider-name">{f.label}</span>
+                          <span className={`status-pill ${st?.configured ? "ok" : ""}`}>
+                            {st?.configured ? `Configured (${st.hint})` : "Not set"}
+                          </span>
+                        </div>
+                        <span className="provider-desc">{f.desc}</span>
+                      </div>
+                      <div className="secret-input-row">
+                        <input
+                          type={f.key === "OLLAMA_HOST" ? "text" : "password"}
+                          placeholder={`Paste ${f.key}…`}
+                          value={secretDrafts[f.key] || ""}
+                          onChange={(e) =>
+                            setSecretDrafts((d) => ({ ...d, [f.key]: e.target.value }))
+                          }
+                        />
+                        <button
+                          className="btn-sm btn-primary"
+                          onClick={() => saveSecretKey(f.key)}
+                          disabled={!secretDrafts[f.key]?.trim()}
+                        >
+                          Save
+                        </button>
+                        {st?.configured && (
+                          <button
+                            className="icon-btn"
+                            onClick={() => clearSecretKey(f.key)}
+                            title={`Remove ${f.key}`}
+                            aria-label={`Remove ${f.key}`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="section-split-head">
+                <span className="section-label">Remote SSH Hosts</span>
+                <button
+                  type="button"
+                  className="btn-sm btn-secondary"
+                  onClick={() => setShowSshForm((v) => !v)}
+                >
+                  {showSshForm ? "Cancel" : "+ Add Host"}
+                </button>
+              </div>
+
+              {bridgeErr && <div className="error-banner">{bridgeErr}</div>}
+
+              {bridges.length > 0 && (
+                <div className="settings-group">
+                  {bridges.map((b) => (
+                    <div key={b.id} className="provider-row compact">
+                      <div>
+                        <strong>{b.name}</strong>
+                        <div className="mono preset-desc">
+                          {b.kind === "ssh_host"
+                            ? `ssh · ${b.username ? `${b.username}@` : ""}${b.host}:${b.port} → ${b.command}`
+                            : `${b.kind} → ${b.command}`}
+                        </div>
+                      </div>
+                      <button
+                        className="icon-btn"
+                        onClick={() => handleDeleteBridge(b.id)}
+                        title="Delete profile"
+                        aria-label={`Delete ${b.name}`}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {showSshForm && (
+                <form className="bridge-form" onSubmit={handleSaveBridge}>
+                  <div className="field-row">
+                    <label className="field">
+                      <span>Name</span>
+                      <input
+                        value={bridgeName}
+                        onChange={(e) => setBridgeName(e.target.value)}
+                        required
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Kind</span>
+                      <select
+                        value={bridgeKind}
+                        onChange={(e) => setBridgeKind(e.target.value as BridgeConfig["kind"])}
+                      >
+                        <option value="ssh_host">Remote SSH Host</option>
+                        <option value="custom_local_command">Custom Local Command</option>
+                      </select>
+                    </label>
+                  </div>
+                  {bridgeKind === "ssh_host" && (
+                    <div className="field-row">
+                      <label className="field">
+                        <span>Host</span>
+                        <input
+                          value={bridgeHost}
+                          onChange={(e) => setBridgeHost(e.target.value)}
+                          placeholder="server.example.com"
+                          required
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Port</span>
+                        <input
+                          type="number"
+                          value={bridgePort}
+                          onChange={(e) => setBridgePort(Number(e.target.value))}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Username</span>
+                        <input
+                          value={bridgeUser}
+                          onChange={(e) => setBridgeUser(e.target.value)}
+                          placeholder="dev"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  <div className="field-row">
+                    {bridgeKind === "ssh_host" && (
+                      <label className="field">
+                        <span>Remote Workdir</span>
+                        <input
+                          value={bridgeWorkdir}
+                          onChange={(e) => setBridgeWorkdir(e.target.value)}
+                        />
+                      </label>
+                    )}
+                    <label className="field">
+                      <span>Command</span>
+                      <input
+                        className="mono"
+                        value={bridgeCmd}
+                        onChange={(e) => setBridgeCmd(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <button className="btn-primary" type="submit">
+                    Save Host
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          {tab === "packages" && (
+            <div className="settings-stack">
+              <p className="modal-desc">
+                Native ARM64 packages rewritten for <code>com.prb.cc</code>.
+              </p>
+              <div className="pkg-toolbar">
+                <button className="btn-sm btn-secondary" onClick={handlePkgUpdate}>
+                  <RefreshCw size={13} /> Update Index
+                </button>
+                <div className="pkg-search">
+                  <input
+                    placeholder="Search packages…"
+                    value={searchQ}
+                    onChange={(e) => setSearchQ(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handlePkgSearch()}
+                  />
+                  <button className="btn-sm btn-primary" onClick={handlePkgSearch}>
+                    Search
+                  </button>
+                </div>
+              </div>
+              {pkgMsg && <div className="inspector-banner">{pkgMsg}</div>}
+
+              <div className="preset-grid">
+                {presets.filter((p) => p.name !== "opencode").map((p) => {
+                  const isInst = installed.some((i) => i.package === p.name);
+                  return (
+                    <div key={p.name} className="preset-card">
+                      <div>
+                        <div className="mono preset-name">{p.name}</div>
+                        <div className="preset-desc">{p.description}</div>
+                      </div>
+                      <button
+                        className={`btn-sm ${isInst ? "btn-secondary" : "btn-primary"}`}
+                        onClick={() => handlePkgInstall([p.name])}
+                      >
+                        <Download size={12} /> {isInst ? "Reinstall" : "Install"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {searchResults.length > 0 && (
+                <div className="settings-group">
+                  {searchResults.slice(0, 15).map((r) => (
+                    <div key={r.package} className="provider-row compact">
+                      <div>
+                        <span className="mono">{r.package}</span>{" "}
+                        <span className="muted-label">{r.version}</span>
+                        <div className="preset-desc">{r.description}</div>
+                      </div>
+                      <button
+                        className="btn-sm btn-primary"
+                        onClick={() => handlePkgInstall([r.package])}
+                      >
+                        Install
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {pkgLogs.length > 0 && (
+                <pre className="pkg-log-box">{pkgLogs.join("\n")}</pre>
+              )}
+            </div>
+          )}
+
+          {tab === "system" && (
+            <div className="settings-stack">
+              <div className="engine-card">
+                <div className="secret-head">
+                  <span>Appearance</span>
+                </div>
+                <div className="segmented theme-segmented" role="group" aria-label="Theme">
+                  {(["dark", "light", "system"] as ThemePreference[]).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      className={themePref === opt ? "active" : ""}
+                      onClick={() => onChangeThemePref(opt)}
+                    >
+                      {opt === "dark" ? "Dark" : opt === "light" ? "Light" : "System"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="engine-card">
+                <div className="engine-card-head">
+                  <div>
+                    <div className="engine-card-title">Updates</div>
+                    <div className="engine-card-sub">
+                      App v{otaStatus?.app_version || info?.version || "1.0.0"} (build{" "}
+                      {otaStatus?.version_code ?? info?.version_code ?? 11}) · Web UI v
+                      {otaStatus?.web_version || info?.web_version || info?.version || "1.0.0"}
+                      {otaStatus?.web_is_ota ? " (OTA)" : ""}
+                    </div>
+                  </div>
+                  <span
+                    className={`status-pill ${
+                      otaCheck?.web_update_available || otaCheck?.app_update_available
+                        ? "ok"
+                        : ""
+                    }`}
+                  >
+                    {otaCheck?.web_update_available || otaCheck?.app_update_available
+                      ? "Update available"
+                      : otaStatus?.feed_url
+                      ? "Up to date"
+                      : "Not configured"}
+                  </span>
+                </div>
+
+                <div className="secret-input-row">
+                  <input
+                    type="text"
+                    placeholder="suhendararyadi/prabu-code or https://.../manifest.json"
+                    value={otaFeedDraft}
+                    onChange={(e) => setOtaFeedDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn-sm btn-secondary"
+                    onClick={handleSaveOtaConfig}
+                    disabled={otaBusy}
+                  >
+                    Save
+                  </button>
+                </div>
+
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={otaAutoCheck}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setOtaAutoCheck(next);
+                      void handleToggleOtaAutoCheck(next);
+                    }}
+                  />
+                  <span>Check automatically on launch</span>
+                </label>
+
+                <div className="engine-actions">
+                  <button
+                    type="button"
+                    className="btn-sm btn-secondary"
+                    onClick={handleCheckUpdates}
+                    disabled={otaBusy || (!otaFeedDraft.trim() && !otaStatus?.feed_url)}
+                  >
+                    <RefreshCw size={13} className={otaBusy ? "spin" : ""} /> Check for Updates
+                  </button>
+                  {otaStatus?.web_has_backup && (
+                    <button
+                      type="button"
+                      className="btn-sm btn-secondary"
+                      onClick={handleRollbackWeb}
+                      disabled={otaBusy}
+                    >
+                      Rollback Web UI
+                    </button>
+                  )}
+                </div>
+
+                {otaProgress && otaProgress.stage !== "error" && (
+                  <div className="ota-progress-wrap">
+                    <div className="ota-progress-track">
+                      <div
+                        className="ota-progress-fill"
+                        style={{ width: `${Math.max(4, Math.min(100, otaProgress.percent))}%` }}
+                      />
+                    </div>
+                    <span className="ota-progress-label">{otaProgress.message}</span>
+                  </div>
+                )}
+
+                {otaCheck?.notes &&
+                  (otaCheck.web_update_available || otaCheck.app_update_available) && (
+                    <div className="ota-notes">{otaCheck.notes}</div>
+                  )}
+
+                {otaCheck?.web_requires_app_update && (
+                  <div className="engine-note">
+                    A newer Web UI (v{otaCheck.manifest.web?.version}) requires updating the app APK first.
+                  </div>
+                )}
+
+                {otaCheck &&
+                  (otaCheck.web_update_available || otaCheck.app_update_available) && (
+                    <div className="engine-actions">
+                      {otaCheck.web_update_available && otaCheck.manifest.web && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-primary"
+                          onClick={handleApplyWebOta}
+                          disabled={otaBusy}
+                        >
+                          <Download size={13} /> Install Web Update (v
+                          {otaCheck.manifest.web.version})
+                        </button>
+                      )}
+                      {otaCheck.app_update_available && otaCheck.manifest.app && (
+                        <button
+                          type="button"
+                          className="btn-sm btn-primary"
+                          onClick={handleDownloadAndInstallApk}
+                          disabled={otaBusy}
+                        >
+                          <Download size={13} /> Download &amp; Update App (v
+                          {otaCheck.manifest.app.version})
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                {otaMsg && <div className="inspector-banner">{otaMsg}</div>}
+                {otaErr && <div className="error-banner">{otaErr}</div>}
+              </div>
+
+              {info && (
+                <div className="health-grid">
+                  <div className="health-item">
+                    <span>Version</span>
+                    <strong className="mono">{info.version}</strong>
+                  </div>
+                  <div className="health-item">
+                    <span>Package ID</span>
+                    <strong className="mono">{info.pkg_id}</strong>
+                  </div>
+                  <div className="health-item">
+                    <span>Runtime</span>
+                    <strong>Native Android</strong>
+                  </div>
+                  <div className="health-item">
+                    <span>Shell</span>
+                    <strong>
+                      {info.dash_installed
+                        ? "dash"
+                        : info.sh_available
+                        ? "sh (fallback)"
+                        : "Missing"}
+                    </strong>
+                  </div>
+                  <div className="health-item">
+                    <span>Git</span>
+                    <strong>{info.git_available ? "Available" : "Missing"}</strong>
+                  </div>
+                  <div className="health-item">
+                    <span>Claude Code</span>
+                    <strong>
+                      {claudeStatus?.claude_installed || info.claude_native?.claude_installed
+                        ? `v${claudeStatus?.claude_version || info.claude_native?.claude_version || "ready"}`
+                        : "Not installed"}
+                    </strong>
+                  </div>
+                  <div className="health-item">
+                    <span>OpenCode</span>
+                    <strong>{info.opencode_available ? "Installed" : "Not installed"}</strong>
+                  </div>
+                  <div className="health-item">
+                    <span>AGY CLI</span>
+                    <strong>
+                      {agyStatus?.installed || info.agy_native?.installed
+                        ? `v${agyStatus?.version || info.agy_native?.version || "ready"}`
+                        : "Not installed"}
+                    </strong>
+                  </div>
+                  <div className="health-item">
+                    <span>Codex CLI</span>
+                    <strong>
+                      {codexStatus?.installed || info.codex_native?.installed
+                        ? `v${codexStatus?.version || info.codex_native?.version || "ready"}`
+                        : "Not installed"}
+                    </strong>
+                  </div>
+                  <div className="health-item">
+                    <span>prabu-ctl MCP</span>
+                    <strong>{info.prabu_ctl_available ? "Ready" : "Unavailable"}</strong>
+                  </div>
+                  <div className="health-item">
+                    <span>SSH Client</span>
+                    <strong>{info.ssh_available ? "Installed" : "Not installed"}</strong>
+                  </div>
+                </div>
+              )}
+
+              <div className="engine-card">
+                <div className="secret-head">
+                  <span>Max Parallel Workers</span>
+                  <span className="mono-badge">{maxWorkers}</span>
+                </div>
+                <div className="secret-input-row">
+                  <input
+                    type="range"
+                    min={1}
+                    max={8}
+                    value={maxWorkers}
+                    onChange={(e) => setMaxWorkers(Number(e.target.value))}
+                  />
+                  <button className="btn-sm btn-primary" onClick={handleSaveWorkers}>
+                    Apply
+                  </button>
+                </div>
+                {sysMsg && <div className="muted-label">{sysMsg}</div>}
+                {sysErr && <div className="error-banner">{sysErr}</div>}
+              </div>
+
+              <div className="engine-note">
+                Set Android battery usage for Prabu Code to <strong>Unrestricted</strong> to keep the background daemon active when switching apps.
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

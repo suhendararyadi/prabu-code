@@ -1,0 +1,687 @@
+export type AgentKind =
+  | "open_code_acp"
+  | "agy_cli"
+  | "codex_cli"
+  | "generic_acp"
+  | "direct_llm"
+  | "pty_terminal"
+  | "claude_bridge";
+
+export type ThemePreference = "dark" | "light" | "system";
+export type ResolvedTheme = "dark" | "light";
+
+export type SessionStatus = "idle" | "working" | "blocked" | "done" | "error";
+
+export interface Project {
+  id: string;
+  name: string;
+  root_path: string;
+  is_git: boolean;
+  default_branch: string;
+  created_at: string;
+}
+
+export interface Worktree {
+  id: string;
+  project_id: string;
+  name: string;
+  path: string;
+  branch: string;
+  is_main: boolean;
+  created_at: string;
+}
+
+export interface Session {
+  id: string;
+  project_id: string;
+  worktree_id: string;
+  parent_session_id: string | null;
+  handoff_from_session_id: string | null;
+  title: string;
+  agent_kind: AgentKind;
+  provider: string;
+  model: string;
+  command: string | null;
+  status: SessionStatus;
+  unread: boolean;
+  auto_approve: boolean;
+  pty_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CanonicalEventKind =
+  | { type: "user_message"; text: string }
+  | { type: "assistant_message"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "tool_call"; call_id: string; tool_name: string; args: Record<string, unknown> }
+  | { type: "tool_result"; call_id: string; tool_name: string; output: string; is_error: boolean }
+  | {
+      type: "approval_request";
+      approval_id: string;
+      tool_name: string;
+      summary: string;
+      args: Record<string, unknown>;
+    }
+  | { type: "approval_decision"; approval_id: string; approved: boolean; reason: string | null }
+  | {
+      type: "handoff_notice";
+      handoff_id: string;
+      direction: string;
+      peer_session_id: string;
+      peer_agent: string;
+      summary: string;
+    }
+  | { type: "agent_message"; from_session_id: string; to_session_id: string; text: string }
+  | { type: "system_notice"; level: string; text: string };
+
+export interface CanonicalEvent {
+  id: string;
+  session_id: string;
+  seq: number;
+  payload: CanonicalEventKind;
+  created_at: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  session_id: string;
+  tool_name: string;
+  summary: string;
+  args: Record<string, unknown>;
+  status: string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface HandoffPacket {
+  id: string;
+  source_session_id: string;
+  target_session_id: string;
+  source_agent: string;
+  target_agent: string;
+  goal: string;
+  summary: string;
+  decisions: string[];
+  touched_files: string[];
+  git_diff_excerpt: string;
+  next_instructions: string;
+  created_at: string;
+}
+
+export interface BridgeConfig {
+  id: string;
+  name: string;
+  kind: "native_glibc_claude" | "ssh_host" | "custom_local_command";
+  host: string;
+  port: number;
+  username: string;
+  distro: string;
+  remote_workdir: string;
+  command: string;
+  created_at: string;
+}
+
+export interface ClaudeSessionConfig {
+  permission_mode: string;
+  claude_session_id: string | null;
+}
+
+export interface CodexSessionConfig {
+  sandbox_mode: string;
+  reasoning_effort: string;
+  codex_session_id: string | null;
+}
+
+export interface NativeClaudeStatus {
+  glibc_installed: boolean;
+  host_glibc_available: boolean;
+  bash_installed: boolean;
+  dns_configured: boolean;
+  claude_installed: boolean;
+  claude_version: string | null;
+  claude_sha256: string | null;
+  platform: string;
+  wrapper_path: string;
+}
+
+export interface NativeAgyStatus {
+  installed: boolean;
+  version: string | null;
+  sha512: string | null;
+  platform: string;
+  wrapper_path: string;
+}
+
+export interface NativeCodexStatus {
+  installed: boolean;
+  version: string | null;
+  sha256: string | null;
+  platform: string;
+  wrapper_path: string;
+}
+
+export interface GitFileStatus {
+  path: string;
+  status: string;
+  staged: boolean;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+}
+
+export interface BoardDoc {
+  name: string;
+  content: string;
+  updated_at: string;
+}
+
+export interface AcpOptionChoice {
+  value: string;
+  name: string;
+  description: string;
+  group: string;
+}
+
+export interface AcpConfigOption {
+  id: string;
+  name: string;
+  category: string;
+  current_value: string;
+  options: AcpOptionChoice[];
+  transport: string;
+}
+
+export interface AcpSessionInfo {
+  acp_session_id: string;
+  agent_name: string;
+  config_options: AcpConfigOption[];
+}
+
+export interface DaemonInfo {
+  name: string;
+  version: string;
+  version_code?: number;
+  web_version?: string;
+  pkg_id: string;
+  data_dir: string;
+  prefix_dir: string;
+  default_project_base: string;
+  sh_available: boolean;
+  dash_installed: boolean;
+  git_available: boolean;
+  prabu_ctl_available: boolean;
+  opencode_available: boolean;
+  ssh_available: boolean;
+  claude_native?: NativeClaudeStatus;
+  agy_native?: NativeAgyStatus;
+  codex_native?: NativeCodexStatus;
+  max_workers: number;
+  secrets: Record<string, { configured: boolean; hint: string }>;
+}
+
+export interface OtaAppArtifact {
+  version: string;
+  version_code?: number | null;
+  apk_url: string;
+  apk_sha256: string;
+  apk_size?: number | null;
+}
+
+export interface OtaWebArtifact {
+  version: string;
+  bundle_url: string;
+  bundle_sha256: string;
+  bundle_size?: number | null;
+  min_app_version?: string | null;
+}
+
+export interface OtaManifest {
+  schema_version: number;
+  published_at?: string | null;
+  notes?: string | null;
+  app?: OtaAppArtifact | null;
+  web?: OtaWebArtifact | null;
+}
+
+export interface OtaCheckResult {
+  checked_at: string;
+  feed_url: string;
+  resolved_feed_url: string;
+  app_version: string;
+  version_code: number;
+  web_version: string;
+  web_update_available: boolean;
+  app_update_available: boolean;
+  web_requires_app_update: boolean;
+  notes: string;
+  published_at?: string | null;
+  manifest: OtaManifest;
+}
+
+export interface DownloadedApkInfo {
+  file_name: string;
+  version: string;
+  sha256: string;
+  size_bytes: number;
+}
+
+export interface OtaStatus {
+  app_version: string;
+  version_code: number;
+  web_version: string;
+  web_is_ota: boolean;
+  web_has_backup: boolean;
+  feed_url: string;
+  resolved_feed_url: string;
+  auto_check: boolean;
+  last_check: OtaCheckResult | null;
+  last_error: string | null;
+  downloaded_apk: DownloadedApkInfo | null;
+}
+
+export interface OtaProgressEvent {
+  target: string;
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface PkgPreset {
+  name: string;
+  description: string;
+}
+
+export interface InstalledPkg {
+  package: string;
+  version: string;
+  files_count: number;
+  installed_at: string;
+}
+
+export interface PkgRecord {
+  package: string;
+  version: string;
+  description: string;
+  size: number;
+}
+
+export type WsMessage =
+  | { type: "session_updated"; session: Session }
+  | { type: "event_appended"; event: CanonicalEvent }
+  | { type: "stream_delta"; session_id: string; kind: "text" | "thinking"; delta: string }
+  | { type: "approval_created"; approval: ApprovalItem }
+  | { type: "approval_resolved"; approval: ApprovalItem }
+  | { type: "handoff_created"; handoff: HandoffPacket }
+  | { type: "board_updated"; project_id: string; doc: string }
+  | { type: "pkg_log"; job_id: string; line: string; done: boolean; error: string | null }
+  | { type: "open_external_url"; url: string }
+  | ({ type: "ota_progress" } & OtaProgressEvent);
+
+declare global {
+  interface Window {
+    PrabuHost?: {
+      pickFolder?: (cap: string) => void;
+      requestAllFilesAccess?: (cap: string) => void;
+      openExternalUrl?: (cap: string, url: string) => void;
+      saveSecret?: (cap: string, key: string, value: string) => boolean;
+      deleteSecret?: (cap: string, key: string) => boolean;
+      notifyAttention?: (cap: string, title: string, body: string) => void;
+      setTheme?: (cap: string, resolvedTheme: ResolvedTheme) => void;
+      reloadWebApp?: (cap: string) => void;
+      installApk?: (cap: string, fileName: string) => string;
+      canInstallApks?: (cap: string) => boolean;
+      getCapabilityToken?: () => string;
+    };
+    __PRABU_TOKEN__?: string;
+    __PRABU_CAP__?: string;
+    __prabuHandleBack?: () => boolean;
+  }
+}
+
+export function getHostToken(): string | null {
+  if (window.__PRABU_TOKEN__) return window.__PRABU_TOKEN__;
+  const fromUrl = new URLSearchParams(window.location.search).get("token");
+  if (fromUrl) {
+    sessionStorage.setItem("prabu_token", fromUrl);
+    return fromUrl;
+  }
+  return sessionStorage.getItem("prabu_token");
+}
+
+function buildHeaders(extra?: HeadersInit): Headers {
+  const h = new Headers(extra);
+  if (!h.has("Content-Type")) {
+    h.set("Content-Type", "application/json");
+  }
+  const tok = getHostToken();
+  if (tok && !h.has("Authorization")) {
+    h.set("Authorization", `Bearer ${tok}`);
+  }
+  return h;
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    credentials: "include",
+    headers: buildHeaders(init?.headers),
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data?.error) msg = data.error;
+    } catch {
+      // ignore parse failure
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export function wsUrl(path: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const tok = getHostToken();
+  const sep = path.includes("?") ? "&" : "?";
+  const query = tok ? `${sep}token=${encodeURIComponent(tok)}` : "";
+  return `${proto}//${window.location.host}${path}${query}`;
+}
+
+export const api = {
+  exchangeAuth: (token: string) =>
+    req<{ ok: boolean }>("/api/auth/session", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  getInfo: () => req<DaemonInfo>("/api/info"),
+  listProjects: () => req<Project[]>("/api/projects"),
+  createProject: (name: string, root_path: string, init_git: boolean) =>
+    req<{ project: Project; worktree: Worktree }>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name, root_path, init_git }),
+    }),
+  deleteProject: (id: string) => req<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+  listWorktrees: (projectId: string) => req<Worktree[]>(`/api/projects/${projectId}/worktrees`),
+  createWorktree: (projectId: string, name: string, branch: string) =>
+    req<Worktree>(`/api/projects/${projectId}/worktrees`, {
+      method: "POST",
+      body: JSON.stringify({ name, branch }),
+    }),
+  listFiles: (worktreeId: string) => req<FileEntry[]>(`/api/worktrees/${worktreeId}/files`),
+  readFile: (worktreeId: string, path: string) =>
+    req<{ path: string; content: string }>(
+      `/api/worktrees/${worktreeId}/file?path=${encodeURIComponent(path)}`
+    ),
+  writeFile: (worktreeId: string, path: string, content: string) =>
+    req<{ ok: boolean }>(`/api/worktrees/${worktreeId}/file`, {
+      method: "PUT",
+      body: JSON.stringify({ path, content }),
+    }),
+  gitStatus: (worktreeId: string) => req<GitFileStatus[]>(`/api/worktrees/${worktreeId}/status`),
+  gitDiff: (worktreeId: string, file?: string) =>
+    req<{ diff: string }>(
+      `/api/worktrees/${worktreeId}/diff${file ? `?file=${encodeURIComponent(file)}` : ""}`
+    ),
+  gitCommit: (worktreeId: string, message: string) =>
+    req<{ ok: boolean; output: string }>(`/api/worktrees/${worktreeId}/commit`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+  gitMerge: (worktreeId: string) =>
+    req<{ ok: boolean; output: string }>(`/api/worktrees/${worktreeId}/merge`, {
+      method: "POST",
+    }),
+  listBoard: (projectId: string) => req<BoardDoc[]>(`/api/projects/${projectId}/board`),
+  readBoard: (projectId: string, doc: string) =>
+    req<BoardDoc>(`/api/projects/${projectId}/board/${encodeURIComponent(doc)}`),
+  writeBoard: (projectId: string, doc: string, content: string, append = false) =>
+    req<BoardDoc>(`/api/projects/${projectId}/board/${encodeURIComponent(doc)}`, {
+      method: "PUT",
+      body: JSON.stringify({ content, append }),
+    }),
+  listSessions: (projectId?: string) =>
+    req<Session[]>(projectId ? `/api/sessions?project_id=${encodeURIComponent(projectId)}` : "/api/sessions"),
+  createSession: (body: {
+    project_id: string;
+    worktree_id?: string;
+    title: string;
+    agent_kind: AgentKind;
+    provider?: string;
+    model?: string;
+    command?: string;
+    auto_approve?: boolean;
+  }) => req<Session>("/api/sessions", { method: "POST", body: JSON.stringify(body) }),
+  deleteSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}`, { method: "DELETE" }),
+  markRead: (id: string) => req<Session>(`/api/sessions/${id}/read`, { method: "POST" }),
+  listEvents: (id: string) => req<CanonicalEvent[]>(`/api/sessions/${id}/events?limit=250`),
+  sendTurn: (id: string, prompt: string) =>
+    req<{ ok: boolean }>(`/api/sessions/${id}/turns`, {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    }),
+  cancelTurn: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}/cancel`, { method: "POST" }),
+  spawnWorker: (
+    parentId: string,
+    body: {
+      title: string;
+      agent_kind: AgentKind;
+      provider?: string;
+      model?: string;
+      branch?: string;
+      create_worktree: boolean;
+      task_prompt: string;
+    }
+  ) =>
+    req<Session>(`/api/sessions/${parentId}/spawn-worker`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  handoff: (
+    sourceId: string,
+    body: {
+      target_agent_kind: AgentKind;
+      target_provider?: string;
+      target_model?: string;
+      target_command?: string;
+      goal: string;
+      summary: string;
+      decisions: string[];
+      next_instructions: string;
+      include_diff: boolean;
+      create_worktree?: boolean;
+    }
+  ) =>
+    req<{ handoff: HandoffPacket; target_session: Session }>(`/api/sessions/${sourceId}/handoff`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getAcpOptions: (sessionId: string) =>
+    req<AcpSessionInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/acp/options`),
+  setAcpOption: (sessionId: string, config_id: string, value: string) =>
+    req<AcpSessionInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/acp/option`, {
+      method: "POST",
+      body: JSON.stringify({ config_id, value }),
+    }),
+  setSessionModel: (sessionId: string, model: string, provider?: string) =>
+    req<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/model`, {
+      method: "POST",
+      body: JSON.stringify({ model, provider }),
+    }),
+  updateSessionConfig: (
+    sessionId: string,
+    body: {
+      title?: string;
+      model?: string;
+      provider?: string;
+      auto_approve?: boolean;
+      claude_mode?: string;
+      codex_sandbox?: string;
+      codex_effort?: string;
+    }
+  ) =>
+    req<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/config`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getClaudeConfig: (sessionId: string) =>
+    req<ClaudeSessionConfig>(`/api/sessions/${encodeURIComponent(sessionId)}/claude-config`),
+  getCodexConfig: (sessionId: string) =>
+    req<CodexSessionConfig>(`/api/sessions/${encodeURIComponent(sessionId)}/codex-config`),
+  listApprovals: (pendingOnly = true) =>
+    req<ApprovalItem[]>(`/api/approvals?pending_only=${pendingOnly}`),
+  resolveApproval: (id: string, approved: boolean, reason?: string) =>
+    req<ApprovalItem>(`/api/approvals/${id}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ approved, reason }),
+    }),
+  attachSessionTui: (sessionId: string) =>
+    req<{ id: string; reused: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/attach-tui`,
+      { method: "POST" }
+    ),
+  spawnPty: (command?: string, cwd?: string, session_id?: string) =>
+    req<{ id: string }>("/api/pty", {
+      method: "POST",
+      body: JSON.stringify({ command, cwd, session_id }),
+    }),
+  getNativeClaudeStatus: () => req<NativeClaudeStatus>("/api/claude-native/status"),
+  installNativeClaude: () =>
+    req<{ job_id: string }>("/api/claude-native/install", { method: "POST" }),
+  getNativeAgyStatus: () => req<NativeAgyStatus>("/api/agy-native/status"),
+  installNativeAgy: () =>
+    req<{ job_id: string }>("/api/agy-native/install", { method: "POST" }),
+  getNativeCodexStatus: () => req<NativeCodexStatus>("/api/codex-native/status"),
+  installNativeCodex: () =>
+    req<{ job_id: string }>("/api/codex-native/install", { method: "POST" }),
+  listBridges: () => req<BridgeConfig[]>("/api/bridges"),
+  upsertBridge: (b: Partial<BridgeConfig> & { name: string; kind: BridgeConfig["kind"] }) =>
+    req<BridgeConfig>("/api/bridges", { method: "POST", body: JSON.stringify(b) }),
+  deleteBridge: (id: string) => req<{ ok: boolean }>(`/api/bridges/${id}`, { method: "DELETE" }),
+  getSecrets: () => req<Record<string, { configured: boolean; hint: string }>>("/api/secrets"),
+  updateSecrets: (updates: Record<string, string>) =>
+    req<Record<string, { configured: boolean; hint: string }>>("/api/secrets", {
+      method: "POST",
+      body: JSON.stringify(updates),
+    }),
+  getSettings: () =>
+    req<{ max_workers: number; default_provider: string; default_model: string }>("/api/settings"),
+  updateSettings: (body: { max_workers?: number; default_provider?: string; default_model?: string }) =>
+    req<{ max_workers: number; default_provider: string; default_model: string }>("/api/settings", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  pkgCatalog: () =>
+    req<{ presets: PkgPreset[]; installed: InstalledPkg[]; prefix_dir: string }>("/api/pkg/catalog"),
+  pkgSearch: (q: string) => req<PkgRecord[]>(`/api/pkg/search?q=${encodeURIComponent(q)}`),
+  pkgUpdate: () => req<{ ok: boolean; packages_indexed: number }>("/api/pkg/update", { method: "POST" }),
+  pkgInstall: (packages: string[]) =>
+    req<{ job_id: string }>("/api/pkg/install", {
+      method: "POST",
+      body: JSON.stringify({ packages }),
+    }),
+  otaStatus: () => req<OtaStatus>("/api/ota/status"),
+  otaUpdateConfig: (body: { feed_url?: string; auto_check?: boolean }) =>
+    req<OtaStatus>("/api/ota/config", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  otaCheck: (feed_url?: string) =>
+    req<OtaCheckResult>("/api/ota/check", {
+      method: "POST",
+      body: JSON.stringify(feed_url ? { feed_url } : {}),
+    }),
+  otaApplyWeb: () =>
+    req<{ ok: boolean; web_version: string; sha256: string; reload_required: boolean }>(
+      "/api/ota/apply-web",
+      { method: "POST" }
+    ),
+  otaRollbackWeb: () =>
+    req<{ ok: boolean; web_version: string; reload_required: boolean }>(
+      "/api/ota/rollback-web",
+      { method: "POST" }
+    ),
+  otaDownloadApk: () => req<DownloadedApkInfo>("/api/ota/download-apk", { method: "POST" }),
+};
+
+export function agentLabel(kind: AgentKind): string {
+  switch (kind) {
+    case "open_code_acp":
+      return "OpenCode ACP";
+    case "agy_cli":
+      return "AGY CLI";
+    case "codex_cli":
+      return "Codex CLI";
+    case "generic_acp":
+      return "ACP Agent";
+    case "direct_llm":
+      return "Direct LLM";
+    case "pty_terminal":
+      return "Terminal";
+    case "claude_bridge":
+      return "Claude Code";
+  }
+}
+
+export function syncHostTheme(resolved: ResolvedTheme): void {
+  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  if (window.PrabuHost?.setTheme && cap) {
+    try {
+      window.PrabuHost.setTheme(cap, resolved);
+    } catch {
+      // ignore host bridge errors in browser preview
+    }
+  }
+}
+
+export function reloadHostWebApp(): void {
+  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  if (window.PrabuHost?.reloadWebApp && cap) {
+    try {
+      window.PrabuHost.reloadWebApp(cap);
+      return;
+    } catch {
+      // fallback to browser reload
+    }
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set("ota", String(Date.now()));
+  window.location.replace(url.toString());
+}
+
+export function installHostApk(
+  fileName: string
+): "started" | "needs_permission" | "not_found" | "unsupported" {
+  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  if (window.PrabuHost?.installApk && cap) {
+    try {
+      const res = window.PrabuHost.installApk(cap, fileName);
+      if (res === "started" || res === "needs_permission" || res === "not_found") {
+        return res;
+      }
+    } catch {
+      return "unsupported";
+    }
+  }
+  return "unsupported";
+}
+
+export function saveHostSecret(key: string, value: string): boolean {
+  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  if (window.PrabuHost?.saveSecret && cap) {
+    return window.PrabuHost.saveSecret(cap, key, value);
+  }
+  return false;
+}
+
+export function deleteHostSecret(key: string): boolean {
+  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  if (window.PrabuHost?.deleteSecret && cap) {
+    return window.PrabuHost.deleteSecret(cap, key);
+  }
+  return false;
+}

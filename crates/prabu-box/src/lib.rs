@@ -1,0 +1,26 @@
+pub mod agy_native;
+pub mod claude_native;
+pub mod codex_native;
+pub mod pkg;
+pub mod prefix;
+
+pub use agy_native::{
+    detect_agy_platform, inspect_native_agy_status, install_official_agy_native,
+    write_agy_native_wrapper, NativeAgyInstallResult, NativeAgyStatus, AGY_UPDATER_BASE,
+};
+pub use claude_native::{
+    detect_claude_platform, inspect_native_claude_status, install_official_claude_native,
+    write_claude_native_wrapper, NativeClaudeInstallResult, NativeClaudeStatus,
+    CLAUDE_RELEASES_BASE,
+};
+pub use codex_native::{
+    detect_codex_target, inspect_native_codex_status, install_official_codex_native,
+    write_codex_native_wrapper, NativeCodexInstallResult, NativeCodexStatus, CODEX_RELEASES_BASE,
+};
+pub use pkg::{
+    bootstrap_prefix, ensure_dns_files, InstalledPackage, PackageRecord, PkgManager,
+    DEFAULT_GLIBC_REPO, DEFAULT_TERMUX_REPO, PRESETS,
+};
+pub use prefix::{
+    fix_tree_paths, parse_target_pkg, rewrite_bytes_in_place, DEFAULT_PRABU_PKG, TERMUX_PKG,
+};

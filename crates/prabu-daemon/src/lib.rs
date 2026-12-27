@@ -1,0 +1,1396 @@
+pub mod api;
+pub mod auth;
+pub mod orchestrator;
+pub mod ota;
+pub mod state;
+
+pub use api::build_router;
+pub use auth::AuthState;
+pub use state::{AppState, WsBroadcast};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use prabu_core::{git, AgentKind, DbHandle, Project, Session, SessionStatus, Worktree};
+    use prabu_pty::PtyManager;
+    use serde_json::json;
+    use std::process::Command;
+
+    #[tokio::test]
+    async fn end_to_end_connected_sessions_handoff_board_and_auth() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        git::init_repo(&repo).unwrap();
+        Command::new("git")
+            .args(["config", "user.email", "test@prabu.dev"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["config", "user.name", "Prabu Test"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        std::fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        git::stage_and_commit(&repo, "init", None).unwrap();
+
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu</html>").unwrap();
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let auth = AuthState::load_or_generate(None, Some("a".repeat(64)), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon_url = format!("http://127.0.0.1:{port}");
+
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            tmp.path().join("prefix"),
+            web_dir,
+            *b"com.prb.cc",
+            daemon_url.clone(),
+            None,
+            3,
+        );
+
+        let proj = db
+            .insert_project(Project {
+                id: "proj-1".into(),
+                name: "Demo".into(),
+                root_path: repo.to_string_lossy().to_string(),
+                is_git: true,
+                default_branch: "main".into(),
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        let wt = db
+            .insert_worktree(Worktree {
+                id: "wt-1".into(),
+                project_id: proj.id.clone(),
+                name: "main".into(),
+                path: repo.to_string_lossy().to_string(),
+                branch: "main".into(),
+                is_main: true,
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        let coord = db
+            .insert_session(Session {
+                id: "sess-coord".into(),
+                project_id: proj.id.clone(),
+                worktree_id: wt.id.clone(),
+                parent_session_id: None,
+                handoff_from_session_id: None,
+                title: "Coordinator".into(),
+                agent_kind: AgentKind::DirectLlm,
+                provider: "mock".into(),
+                model: "mock-v1".into(),
+                command: None,
+                status: SessionStatus::Idle,
+                unread: false,
+                auto_approve: true,
+                pty_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let app = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = reqwest::Client::new();
+        let tok = "a".repeat(64);
+
+        // 1. Unauthenticated /api/projects returns 401
+        let unauth = http.get(format!("{daemon_url}/api/projects")).send().await.unwrap();
+        assert_eq!(unauth.status(), 401);
+
+        // 2. Authenticated /api/info returns 200
+        let info = http
+            .get(format!("{daemon_url}/api/info"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(info.status(), 200);
+
+        // 3. Spawn worker in isolated Git worktree running mock LLM
+        let worker_resp = http
+            .post(format!("{daemon_url}/api/sessions/{}/spawn-worker", coord.id))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "title": "Auth Worker",
+                "agent_kind": "direct_llm",
+                "provider": "mock",
+                "model": "mock-v1",
+                "create_worktree": true,
+                "task_prompt": "Implement auth skeleton"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(worker_resp.status(), 201);
+        let worker: Session = worker_resp.json().await.unwrap();
+        assert_eq!(worker.parent_session_id.as_deref(), Some("sess-coord"));
+
+        // Wait for worker completion
+        let waited = orchestrator::wait_for_sessions(&state, &[worker.id.clone()], 10)
+            .await
+            .unwrap();
+        assert_eq!(waited.len(), 1);
+        assert!(matches!(waited[0].status, SessionStatus::Done | SessionStatus::Idle));
+
+        // 4. Handoff worker -> another mock session
+        let handoff_resp = http
+            .post(format!("{daemon_url}/api/sessions/{}/handoff", worker.id))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "target_agent_kind": "direct_llm",
+                "target_provider": "mock",
+                "target_model": "mock-v1",
+                "goal": "Review auth diff",
+                "summary": "Skeleton implemented",
+                "decisions": ["Use HS256"],
+                "next_instructions": "Run checks",
+                "include_diff": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(handoff_resp.status(), 201);
+        let handoff_json: serde_json::Value = handoff_resp.json().await.unwrap();
+        assert_eq!(handoff_json["handoff"]["goal"], "Review auth diff");
+        let target_id = handoff_json["target_session"]["id"].as_str().unwrap().to_string();
+
+        // 5. Verify shared board updated when spawning worker
+        let board_resp = http
+            .get(format!("{daemon_url}/api/projects/{}/board/BOARD.md", proj.id))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(board_resp.status(), 200);
+        let board_json: serde_json::Value = board_resp.json().await.unwrap();
+        assert!(board_json["content"].as_str().unwrap().contains("Auth Worker"));
+
+        // 6. Verify HandoffNotice recorded in target session
+        let events = db.list_events(target_id, 20).await.unwrap();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e.payload, prabu_core::CanonicalEventKind::HandoffNotice { .. })));
+
+        // 7. Static HTML root served with 200
+        let html = http.get(format!("{daemon_url}/")).send().await.unwrap();
+        assert_eq!(html.status(), 200);
+        assert!(html.text().await.unwrap().contains("Prabu"));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn acp_options_probe_and_switch_via_rest_api() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu 0.2</html>").unwrap();
+
+        let mock_py = tmp.path().join("mock_acp.py");
+        std::fs::write(
+            &mock_py,
+            r#"
+import sys, json
+state = {"model": "opencode/free-alpha", "mode": "build"}
+def opts():
+    return [
+        {"id": "model", "name": "Model", "category": "model", "currentValue": state["model"],
+         "options": [{"name": "Free Promo", "options": [
+             {"value": "opencode/free-alpha", "name": "Free Alpha"},
+             {"value": "opencode/free-beta", "name": "Free Beta"}
+         ]}]},
+        {"id": "mode", "name": "Mode", "category": "mode", "currentValue": state["mode"],
+         "options": [{"value": "build", "name": "Build"}, {"value": "plan", "name": "Plan"}]}
+    ]
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentInfo":{"name":"opencode"}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"oc-1","configOptions":opts()}}), flush=True)
+    elif m == "session/set_config_option":
+        state[msg["params"]["configId"]] = msg["params"]["value"]
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"configOptions":opts()}}), flush=True)
+"#,
+        )
+        .unwrap();
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let tok = "b".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon_url = format!("http://127.0.0.1:{port}");
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            tmp.path().join("prefix"),
+            web_dir,
+            *b"com.prb.cc",
+            daemon_url.clone(),
+            None,
+            3,
+        );
+
+        let proj = db
+            .insert_project(Project {
+                id: "p-acp".into(),
+                name: "ACP Demo".into(),
+                root_path: repo.to_string_lossy().to_string(),
+                is_git: false,
+                default_branch: "main".into(),
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        let wt = db
+            .insert_worktree(Worktree {
+                id: "w-acp".into(),
+                project_id: proj.id.clone(),
+                name: "main".into(),
+                path: repo.to_string_lossy().to_string(),
+                branch: "main".into(),
+                is_main: true,
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        let sess = db
+            .insert_session(Session {
+                id: "s-acp".into(),
+                project_id: proj.id.clone(),
+                worktree_id: wt.id.clone(),
+                parent_session_id: None,
+                handoff_from_session_id: None,
+                title: "OpenCode ACP".into(),
+                agent_kind: AgentKind::OpenCodeAcp,
+                provider: "opencode".into(),
+                model: String::new(),
+                command: Some(format!("python3 {}", mock_py.display())),
+                status: SessionStatus::Idle,
+                unread: false,
+                auto_approve: true,
+                pty_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let app = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = reqwest::Client::new();
+
+        // 1. /api/info includes v0.2.0 fields
+        let info: serde_json::Value = http
+            .get(format!("{daemon_url}/api/info"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(info["version"], "1.0.0");
+        assert!(info.get("default_project_base").is_some());
+        assert!(info.get("sh_available").is_some());
+        assert!(info.get("proot").is_none());
+        assert!(info.get("claude_native").is_some());
+        assert!(info.get("agy_native").is_some());
+        assert!(info.get("codex_native").is_some());
+
+        // 2. GET /api/sessions/:id/acp/options probes mock ACP server and persists default model
+        let opts_resp = http
+            .get(format!("{daemon_url}/api/sessions/{}/acp/options", sess.id))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(opts_resp.status(), 200);
+        let opts_json: serde_json::Value = opts_resp.json().await.unwrap();
+        assert_eq!(opts_json["config_options"][0]["current_value"], "opencode/free-alpha");
+        let after_probe = db.get_session(sess.id.clone()).await.unwrap().unwrap();
+        assert_eq!(after_probe.model, "opencode/free-alpha");
+
+        // 3. POST /api/sessions/:id/acp/option switches model and mode
+        let set_resp = http
+            .post(format!("{daemon_url}/api/sessions/{}/acp/option", sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "config_id": "model", "value": "opencode/free-beta" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set_resp.status(), 200);
+        let set_json: serde_json::Value = set_resp.json().await.unwrap();
+        assert_eq!(set_json["config_options"][0]["current_value"], "opencode/free-beta");
+        let after_switch = db.get_session(sess.id.clone()).await.unwrap().unwrap();
+        assert_eq!(after_switch.model, "opencode/free-beta");
+
+        // 4. POST /api/sessions/:id/model updates direct session model/provider
+        let model_resp = http
+            .post(format!("{daemon_url}/api/sessions/{}/model", sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "provider": "anthropic", "model": "claude-sonnet-4" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(model_resp.status(), 200);
+        let updated_sess: Session = model_resp.json().await.unwrap();
+        assert_eq!(updated_sess.provider, "anthropic");
+        assert_eq!(updated_sess.model, "claude-sonnet-4");
+
+        state.acp.close_session(&sess.id).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn native_claude_chat_stream_and_resume_api() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::create_dir_all(prefix.join("home/.claude")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let mock_claude = prefix.join("bin/claude");
+        let script = r#"#!/bin/sh
+prompt="$(cat)"
+resume_val=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--resume" ]; then resume_val="$a"; fi
+  prev="$a"
+done
+echo '{"type":"system","subtype":"init","session_id":"claude-sid-77","model":"claude-opus-5-6"}'
+echo '{"type":"stream_event","event":{"type":"message_start"}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Thinking trace."}}}'
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Reply to %s (resume=%s)"}}}\n' "$prompt" "$resume_val"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Read","input":{"file_path":"main.rs"}}]}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","is_error":false,"content":"fn main() {}"}]}}'
+echo '{"type":"result","subtype":"success","session_id":"claude-sid-77","is_error":false}'
+"#;
+        std::fs::write(&mock_claude, script).unwrap();
+        let mut perms = std::fs::metadata(&mock_claude).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_claude, perms).unwrap();
+
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu 0.5</html>").unwrap();
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let tok = "c".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon_url = format!("http://127.0.0.1:{port}");
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            prefix,
+            web_dir,
+            *b"com.prb.cc",
+            daemon_url.clone(),
+            None,
+            3,
+        );
+
+        let proj = db
+            .insert_project(Project {
+                id: "p-native".into(),
+                name: "Native Demo".into(),
+                root_path: repo.to_string_lossy().to_string(),
+                is_git: false,
+                default_branch: "main".into(),
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        db.insert_worktree(Worktree {
+            id: "w-native".into(),
+            project_id: proj.id.clone(),
+            name: "main".into(),
+            path: repo.to_string_lossy().to_string(),
+            branch: "main".into(),
+            is_main: true,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+        let app = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = reqwest::Client::new();
+
+        // 1. /api/info returns version 0.5.0, claude_native present, NO proot
+        let info: serde_json::Value = http
+            .get(format!("{daemon_url}/api/info"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(info["version"], "1.0.0");
+        assert!(info.get("proot").is_none());
+        assert!(info.get("claude_native").is_some());
+        assert!(info.get("agy_native").is_some());
+        assert!(info.get("codex_native").is_some());
+
+        // 2. /api/claude-native/status returns 200
+        let native_resp = http
+            .get(format!("{daemon_url}/api/claude-native/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(native_resp.status(), 200);
+
+        // 3. Create native Claude Code session and send two turns
+        let sess_resp = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "project_id": proj.id,
+                "title": "Claude Native Test",
+                "agent_kind": "claude_bridge",
+                "provider": "claude-bridge",
+                "command": "native_glibc"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sess_resp.status(), 201);
+        let sess: Session = sess_resp.json().await.unwrap();
+        assert!(sess.pty_id.is_none());
+
+        let turn1 = http
+            .post(format!("{daemon_url}/api/sessions/{}/turns", sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "prompt": "Hello1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(turn1.status(), 200);
+        let waited1 = orchestrator::wait_for_sessions(&state, &[sess.id.clone()], 10)
+            .await
+            .unwrap();
+        assert_eq!(waited1[0].status, SessionStatus::Done);
+
+        let turn2 = http
+            .post(format!("{daemon_url}/api/sessions/{}/turns", sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "prompt": "Hello2" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(turn2.status(), 200);
+        let waited2 = orchestrator::wait_for_sessions(&state, &[sess.id.clone()], 10)
+            .await
+            .unwrap();
+        assert_eq!(waited2[0].status, SessionStatus::Done);
+
+        let events = db.list_events(sess.id.clone(), 50).await.unwrap();
+        let mut assistant_texts = Vec::new();
+        let mut saw_thinking = false;
+        let mut saw_tool_call = false;
+        let mut saw_tool_result = false;
+        for ev in events {
+            match ev.payload {
+                prabu_core::CanonicalEventKind::AssistantMessage { text } => {
+                    assistant_texts.push(text)
+                }
+                prabu_core::CanonicalEventKind::Thinking { .. } => saw_thinking = true,
+                prabu_core::CanonicalEventKind::ToolCall { .. } => saw_tool_call = true,
+                prabu_core::CanonicalEventKind::ToolResult { .. } => saw_tool_result = true,
+                prabu_core::CanonicalEventKind::SystemNotice { text, .. } => {
+                    assert!(!text.contains("Sent input to PTY"), "unexpected PTY fallback: {text}");
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_thinking);
+        assert!(saw_tool_call);
+        assert!(saw_tool_result);
+        assert!(
+            assistant_texts.iter().any(|t| t.contains("Reply to Hello1 (resume=)")),
+            "turn 1 missing: {assistant_texts:?}"
+        );
+        assert!(
+            assistant_texts
+                .iter()
+                .any(|t| t.contains("Reply to Hello2 (resume=claude-sid-77)")),
+            "turn 2 did not resume: {assistant_texts:?}"
+        );
+
+        // 4. Update title and claude_mode via /config and read via /claude-config
+        let cfg_resp = http
+            .post(format!("{daemon_url}/api/sessions/{}/config", sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "title": "Renamed Claude", "claude_mode": "plan" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), 200);
+        let renamed: Session = cfg_resp.json().await.unwrap();
+        assert_eq!(renamed.title, "Renamed Claude");
+
+        let cc_json: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{}/claude-config", sess.id))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cc_json["permission_mode"], "plan");
+        assert_eq!(cc_json["claude_session_id"], "claude-sid-77");
+
+        // 5. POST /api/host/open-url accepts https URL and rejects non-http scheme
+        let open_ok = http
+            .post(format!("{daemon_url}/api/host/open-url"))
+            .bearer_auth(&tok)
+            .json(&json!({ "url": "https://claude.ai/login" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(open_ok.status(), 200);
+
+        let open_bad = http
+            .post(format!("{daemon_url}/api/host/open-url"))
+            .bearer_auth(&tok)
+            .json(&json!({ "url": "file:///etc/passwd" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(open_bad.status(), 400);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn handoff_model_reset_and_attach_tui_resumes_opencode_session() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        // Mock opencode executable that echoes its CLI args and exits shortly after staying alive briefly
+        let mock_oc = prefix.join("bin/opencode");
+        std::fs::write(
+            &mock_oc,
+            "#!/bin/sh\necho \"OC_ARGS:$*\"\nsleep 1\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&mock_oc).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_oc, perms).unwrap();
+
+        // Mock ACP server returning ses_abc123 and opencode/deepseek-v4
+        let mock_acp = tmp.path().join("mock_acp_resume.py");
+        std::fs::write(
+            &mock_acp,
+            r#"
+import sys, json
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentInfo":{"name":"opencode"}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{
+            "sessionId":"ses_abc123",
+            "configOptions":[
+                {"id":"model","name":"Model","category":"model","currentValue":"opencode/deepseek-v4",
+                 "options":[{"value":"opencode/deepseek-v4","name":"DeepSeek V4"}]}
+            ]
+        }}), flush=True)
+    elif m == "session/resume":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"configOptions":[]}}), flush=True)
+    elif m == "session/prompt":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)
+"#,
+        )
+        .unwrap();
+
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu 0.6</html>").unwrap();
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let tok = "d".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon_url = format!("http://127.0.0.1:{port}");
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            prefix,
+            web_dir,
+            *b"com.prb.cc",
+            daemon_url.clone(),
+            None,
+            3,
+        );
+
+        let proj = db
+            .insert_project(Project {
+                id: "p-ho".into(),
+                name: "HO Demo".into(),
+                root_path: repo.to_string_lossy().to_string(),
+                is_git: false,
+                default_branch: "main".into(),
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        let wt = db
+            .insert_worktree(Worktree {
+                id: "w-ho".into(),
+                project_id: proj.id.clone(),
+                name: "main".into(),
+                path: repo.to_string_lossy().to_string(),
+                branch: "main".into(),
+                is_main: true,
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        let src = db
+            .insert_session(Session {
+                id: "s-claude-src".into(),
+                project_id: proj.id.clone(),
+                worktree_id: wt.id.clone(),
+                parent_session_id: None,
+                handoff_from_session_id: None,
+                title: "Claude Source".into(),
+                agent_kind: AgentKind::ClaudeBridge,
+                provider: "claude-bridge".into(),
+                model: "claude-opus-5-6".into(),
+                command: Some("native_glibc".into()),
+                status: SessionStatus::Done,
+                unread: false,
+                auto_approve: true,
+                pty_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let app = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let http = reqwest::Client::new();
+
+        // 1. Handoff Claude Code -> OpenCode ACP with empty target_model
+        let ho_resp = http
+            .post(format!("{daemon_url}/api/sessions/{}/handoff", src.id))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "target_agent_kind": "open_code_acp",
+                "target_command": format!("python3 {}", mock_acp.display()),
+                "goal": "Continue with OpenCode",
+                "summary": "Claude done",
+                "next_instructions": "Verify",
+                "include_diff": false
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ho_resp.status(), 201);
+        let ho_json: serde_json::Value = ho_resp.json().await.unwrap();
+        let target_model_initial = ho_json["target_session"]["model"].as_str().unwrap_or("");
+        assert_eq!(
+            target_model_initial, "",
+            "handoff across engines must NOT inherit claude-opus-5-6"
+        );
+        let target_id = ho_json["target_session"]["id"].as_str().unwrap().to_string();
+
+        // 2. Probe ACP options -> persists opencode_sid and syncs target model
+        let probe_resp = http
+            .get(format!("{daemon_url}/api/sessions/{target_id}/acp/options"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(probe_resp.status(), 200);
+        let saved_sid = db
+            .get_setting(format!("opencode_sid:{target_id}"))
+            .await
+            .unwrap();
+        assert_eq!(saved_sid.as_deref(), Some("ses_abc123"));
+        let synced = db.get_session(target_id.clone()).await.unwrap().unwrap();
+        assert_eq!(synced.model, "opencode/deepseek-v4");
+
+        // 3. First attach-tui spawns mock opencode with --session ses_abc123
+        let attach1: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions/{target_id}/attach-tui"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(attach1["reused"], false);
+        let pty_id = attach1["id"].as_str().unwrap().to_string();
+
+        // Second attach-tui reuses the live PTY
+        let attach2: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions/{target_id}/attach-tui"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(attach2["reused"], true);
+        assert_eq!(attach2["id"], pty_id);
+
+        // Give mock opencode a moment to print its args to PTY
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let snap = state.pty.snapshot(&pty_id).unwrap();
+        let out = String::from_utf8_lossy(&snap);
+        assert!(
+            out.contains("OC_ARGS:--session ses_abc123"),
+            "expected mock opencode to receive --session ses_abc123, got: {out:?}"
+        );
+
+        // Wait for mock opencode to exit, then verify attach-tui respawns instead of reusing dead PTY
+        let mut exited = false;
+        for _ in 0..20 {
+            if state.pty.info(&pty_id).map(|i| !i.alive).unwrap_or(true) {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(exited, "expected mock opencode PTY to exit within 2s");
+
+        let attach3: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions/{target_id}/attach-tui"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(attach3["reused"], false);
+        let pty_id_3 = attach3["id"].as_str().unwrap().to_string();
+        assert_ne!(pty_id_3, pty_id);
+
+        let _ = state.pty.kill(&pty_id_3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn agy_acp_and_codex_cli_chat_resume_and_attach_tui() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::create_dir_all(prefix.join("home/.codex")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        // Mock agy: handles `agy acp` (JSON-RPC) and TUI args otherwise
+        let mock_agy = prefix.join("bin/agy");
+        std::fs::write(
+            &mock_agy,
+            r#"#!/usr/bin/env python3
+import sys, json, time
+if len(sys.argv) > 1 and sys.argv[1] == "acp":
+    for line in sys.stdin:
+        msg = json.loads(line)
+        mid = msg.get("id")
+        m = msg.get("method")
+        if m == "initialize":
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentInfo":{"name":"antigravity"}}}), flush=True)
+        elif m == "session/new":
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{
+                "sessionId":"agy-conv-9",
+                "configOptions":[
+                    {"id":"model","name":"Model","category":"model","currentValue":"gemini-3-pro",
+                     "options":[{"value":"gemini-3-pro","name":"Gemini 3 Pro"}]}
+                ]
+            }}), flush=True)
+        elif m == "session/resume":
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"agy-conv-9","configOptions":[]}}), flush=True)
+        elif m == "session/prompt":
+            sid = msg["params"]["sessionId"]
+            print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"AGY reply ok"}}}}), flush=True)
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)
+else:
+    print("AGY_ARGS:" + " ".join(sys.argv[1:]), flush=True)
+    time.sleep(1.0)
+"#,
+        )
+        .unwrap();
+        let mut p1 = std::fs::metadata(&mock_agy).unwrap().permissions();
+        p1.set_mode(0o755);
+        std::fs::set_permissions(&mock_agy, p1).unwrap();
+
+        // Mock codex: handles `codex exec ...` (JSONL) and TUI args otherwise
+        let mock_codex = prefix.join("bin/codex");
+        std::fs::write(
+            &mock_codex,
+            r#"#!/usr/bin/env python3
+import sys, json, time
+args = sys.argv[1:]
+if args and args[0] == "exec":
+    prompt = sys.stdin.read().strip()
+    has_resume = "resume" in args
+    tid = ""
+    if has_resume:
+        idx = args.index("resume")
+        for a in args[idx+1:]:
+            if not a.startswith("-") and a != "-":
+                tid = a
+                break
+    print(json.dumps({"type":"thread.started","thread_id":"thr-codex-42"}), flush=True)
+    print(json.dumps({"type":"turn.started"}), flush=True)
+    print(json.dumps({"type":"item.completed","item":{"id":"m1","type":"agent_message","text":f"Codex reply to {prompt} (resume={tid})"}}), flush=True)
+    print(json.dumps({"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":2}}), flush=True)
+else:
+    print("CODEX_ARGS:" + " ".join(args), flush=True)
+    time.sleep(1.0)
+"#,
+        )
+        .unwrap();
+        let mut p2 = std::fs::metadata(&mock_codex).unwrap().permissions();
+        p2.set_mode(0o755);
+        std::fs::set_permissions(&mock_codex, p2).unwrap();
+
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu 0.7</html>").unwrap();
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let tok = "e".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon_url = format!("http://127.0.0.1:{port}");
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            prefix,
+            web_dir,
+            *b"com.prb.cc",
+            daemon_url.clone(),
+            None,
+            3,
+        );
+
+        let proj = db
+            .insert_project(Project {
+                id: "p-v7".into(),
+                name: "V7 Demo".into(),
+                root_path: repo.to_string_lossy().to_string(),
+                is_git: false,
+                default_branch: "main".into(),
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        db.insert_worktree(Worktree {
+            id: "w-v7".into(),
+            project_id: proj.id.clone(),
+            name: "main".into(),
+            path: repo.to_string_lossy().to_string(),
+            branch: "main".into(),
+            is_main: true,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+        let app = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let http = reqwest::Client::new();
+
+        // 1. Status endpoints return 200
+        let agy_st = http
+            .get(format!("{daemon_url}/api/agy-native/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(agy_st.status(), 200);
+        let codex_st = http
+            .get(format!("{daemon_url}/api/codex-native/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(codex_st.status(), 200);
+
+        // 2. AGY CLI session: probe options, turn, attach-tui
+        let agy_sess: Session = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "project_id": proj.id,
+                "title": "AGY Test",
+                "agent_kind": "agy_cli",
+                "provider": "agy",
+                "command": "agy acp"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let probe_resp = http
+            .get(format!("{daemon_url}/api/sessions/{}/acp/options", agy_sess.id))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(probe_resp.status(), 200);
+        assert_eq!(
+            db.get_setting(format!("agy_sid:{}", agy_sess.id)).await.unwrap().as_deref(),
+            Some("agy-conv-9")
+        );
+
+        let agy_turn = http
+            .post(format!("{daemon_url}/api/sessions/{}/turns", agy_sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "prompt": "Ping AGY" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(agy_turn.status(), 200);
+        let agy_waited = orchestrator::wait_for_sessions(&state, &[agy_sess.id.clone()], 10)
+            .await
+            .unwrap();
+        assert_eq!(agy_waited[0].status, SessionStatus::Done);
+        let agy_events = db.list_events(agy_sess.id.clone(), 20).await.unwrap();
+        assert!(agy_events.iter().any(|e| match &e.payload {
+            prabu_core::CanonicalEventKind::AssistantMessage { text } => text.contains("AGY reply ok"),
+            _ => false,
+        }));
+
+        let agy_attach: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions/{}/attach-tui", agy_sess.id))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let agy_pty_id = agy_attach["id"].as_str().unwrap().to_string();
+        let mut agy_out = String::new();
+        for _ in 0..20 {
+            agy_out = String::from_utf8_lossy(&state.pty.snapshot(&agy_pty_id).unwrap()).to_string();
+            if agy_out.contains("AGY_ARGS:") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(
+            agy_out.contains("AGY_ARGS:--conversation agy-conv-9"),
+            "expected AGY attach-tui args, got: {agy_out:?} (info={:?})",
+            state.pty.info(&agy_pty_id)
+        );
+        let _ = state.pty.kill(&agy_pty_id);
+
+        // 3. Codex CLI session: turn 1, turn 2 resume, config, attach-tui
+        let codex_sess: Session = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "project_id": proj.id,
+                "title": "Codex Test",
+                "agent_kind": "codex_cli",
+                "provider": "codex",
+                "command": "codex"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let c_turn1 = http
+            .post(format!("{daemon_url}/api/sessions/{}/turns", codex_sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "prompt": "One" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(c_turn1.status(), 200);
+        let c_w1 = orchestrator::wait_for_sessions(&state, &[codex_sess.id.clone()], 10)
+            .await
+            .unwrap();
+        assert_eq!(c_w1[0].status, SessionStatus::Done);
+
+        let c_turn2 = http
+            .post(format!("{daemon_url}/api/sessions/{}/turns", codex_sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "prompt": "Two" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(c_turn2.status(), 200);
+        let c_w2 = orchestrator::wait_for_sessions(&state, &[codex_sess.id.clone()], 10)
+            .await
+            .unwrap();
+        assert_eq!(c_w2[0].status, SessionStatus::Done);
+
+        let codex_events = db.list_events(codex_sess.id.clone(), 40).await.unwrap();
+        let codex_texts: Vec<String> = codex_events
+            .into_iter()
+            .filter_map(|e| match e.payload {
+                prabu_core::CanonicalEventKind::AssistantMessage { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            codex_texts
+                .iter()
+                .any(|t| t.contains("Codex reply to") && t.contains("One (resume=)")),
+            "codex turn 1 missing: {codex_texts:?}"
+        );
+        assert!(
+            codex_texts.iter().any(|t| t.contains("Codex reply to Two (resume=thr-codex-42)")),
+            "codex turn 2 did not resume: {codex_texts:?}"
+        );
+
+        let cfg_resp = http
+            .post(format!("{daemon_url}/api/sessions/{}/config", codex_sess.id))
+            .bearer_auth(&tok)
+            .json(&json!({ "codex_sandbox": "workspace-write", "codex_effort": "high" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), 200);
+        let cx_cfg: serde_json::Value = http
+            .get(format!("{daemon_url}/api/sessions/{}/codex-config", codex_sess.id))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cx_cfg["sandbox_mode"], "workspace-write");
+        assert_eq!(cx_cfg["reasoning_effort"], "high");
+        assert_eq!(cx_cfg["codex_session_id"], "thr-codex-42");
+
+        let codex_attach: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions/{}/attach-tui", codex_sess.id))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let codex_pty_id = codex_attach["id"].as_str().unwrap().to_string();
+        let mut codex_out = String::new();
+        for _ in 0..20 {
+            codex_out = String::from_utf8_lossy(&state.pty.snapshot(&codex_pty_id).unwrap()).to_string();
+            if codex_out.contains("CODEX_ARGS:") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(
+            codex_out.contains("CODEX_ARGS:resume thr-codex-42"),
+            "expected Codex attach-tui args, got: {codex_out:?} (info={:?})",
+            state.pty.info(&codex_pty_id)
+        );
+        let _ = state.pty.kill(&codex_pty_id);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ota_check_web_hot_update_rollback_and_apk_download() {
+        use axum::routing::get;
+        use axum::{Json as AxJson, Router};
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use sha2::{Digest, Sha256};
+        use tar::{Builder, Header};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.0.0</html>").unwrap();
+
+        // Build valid web hot-OTA tar.gz bundle for v1.0.1
+        let new_html = b"<html>Prabu Web OTA v1.0.1</html>";
+        let mut tar_gz = Vec::new();
+        {
+            let enc = GzEncoder::new(&mut tar_gz, Compression::default());
+            let mut tb = Builder::new(enc);
+            let mut hdr = Header::new_gnu();
+            hdr.set_size(new_html.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            tb.append_data(&mut hdr, "index.html", &new_html[..]).unwrap();
+            tb.finish().unwrap();
+        }
+        let web_sha = hex::encode(Sha256::digest(&tar_gz));
+
+        let fake_apk = b"PK\x03\x04fake-prabu-apk-v1.0.2".to_vec();
+        let apk_sha = hex::encode(Sha256::digest(&fake_apk));
+
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_base = format!("http://127.0.0.1:{mock_port}");
+
+        let manifest_good = json!({
+            "schema_version": 1,
+            "published_at": "2026-12-27T00:00:00Z",
+            "notes": "Hot-OTA UI polish",
+            "web": {
+                "version": "1.0.1",
+                "bundle_url": "prabu-web-v1.0.1.tar.gz",
+                "bundle_sha256": web_sha,
+                "bundle_size": tar_gz.len(),
+                "min_app_version": "1.0.0"
+            },
+            "app": {
+                "version": "1.0.2",
+                "version_code": 12,
+                "apk_url": format!("{mock_base}/PrabuCode-v1.0.2-arm64.apk"),
+                "apk_sha256": apk_sha,
+                "apk_size": fake_apk.len()
+            }
+        });
+
+        let manifest_bad_sha = json!({
+            "schema_version": 1,
+            "web": {
+                "version": "1.0.9",
+                "bundle_url": "prabu-web-v1.0.1.tar.gz",
+                "bundle_sha256": "0".repeat(64)
+            }
+        });
+
+        let tar_gz_c = tar_gz.clone();
+        let apk_c = fake_apk.clone();
+        let mock_app = Router::new()
+            .route("/manifest.json", get(move || {
+                let m = manifest_good.clone();
+                async move { AxJson(m) }
+            }))
+            .route("/manifest-bad.json", get(move || {
+                let m = manifest_bad_sha.clone();
+                async move { AxJson(m) }
+            }))
+            .route("/prabu-web-v1.0.1.tar.gz", get(move || {
+                let b = tar_gz_c.clone();
+                async move { b }
+            }))
+            .route("/PrabuCode-v1.0.2-arm64.apk", get(move || {
+                let b = apk_c.clone();
+                async move { b }
+            }));
+        let mock_srv = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_app).await;
+        });
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let tok = "e".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon_url = format!("http://127.0.0.1:{port}");
+        let state = AppState::new(
+            db,
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            tmp.path().join("prefix"),
+            web_dir.clone(),
+            *b"com.prb.cc",
+            daemon_url.clone(),
+            None,
+            3,
+        );
+        let app = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = reqwest::Client::new();
+
+        // 0. Verify out-of-the-box default feed points to suhendararyadi/prabu-code
+        let default_status: serde_json::Value = http
+            .get(format!("{daemon_url}/api/ota/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(default_status["feed_url"], "suhendararyadi/prabu-code");
+        assert_eq!(
+            default_status["resolved_feed_url"],
+            "https://github.com/suhendararyadi/prabu-code/releases/latest/download/manifest.json"
+        );
+
+        // 1. Configure feed URL
+        let cfg: serde_json::Value = http
+            .post(format!("{daemon_url}/api/ota/config"))
+            .bearer_auth(&tok)
+            .json(&json!({ "feed_url": format!("{mock_base}/manifest.json"), "auto_check": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cfg["auto_check"], true);
+        assert_eq!(cfg["resolved_feed_url"], format!("{mock_base}/manifest.json"));
+
+        // 2. Check updates
+        let check: serde_json::Value = http
+            .post(format!("{daemon_url}/api/ota/check"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(check["web_update_available"], true);
+        assert_eq!(check["app_update_available"], true);
+
+        // 3. Apply Web Hot-OTA and verify updated HTML + no-cache header
+        let apply: serde_json::Value = http
+            .post(format!("{daemon_url}/api/ota/apply-web"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(apply["ok"], true);
+        assert_eq!(apply["web_version"], "1.0.1");
+        let html_resp = http.get(format!("{daemon_url}/")).send().await.unwrap();
+        assert_eq!(html_resp.status(), 200);
+        let cc = html_resp
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(cc.contains("no-cache"), "expected no-cache header, got: {cc}");
+        assert!(html_resp.text().await.unwrap().contains("Prabu Web OTA v1.0.1"));
+
+        // 4. Verify backup rollback reverts to original HTML
+        let rb: serde_json::Value = http
+            .post(format!("{daemon_url}/api/ota/rollback-web"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rb["ok"], true);
+        let html_after_rb = http.get(format!("{daemon_url}/")).send().await.unwrap().text().await.unwrap();
+        assert!(html_after_rb.contains("Prabu v1.0.0"));
+
+        // 5. Re-check good manifest and download APK with verified SHA-256
+        let _ = http
+            .post(format!("{daemon_url}/api/ota/check"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        let dl: serde_json::Value = http
+            .post(format!("{daemon_url}/api/ota/download-apk"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dl["file_name"], "PrabuCode-v1.0.2-arm64.apk");
+        assert_eq!(dl["sha256"], apk_sha);
+        assert!(tmp.path().join("data/updates/PrabuCode-v1.0.2-arm64.apk").is_file());
+
+        // 6. Verify SHA-256 mismatch is rejected
+        let _ = http
+            .post(format!("{daemon_url}/api/ota/check"))
+            .bearer_auth(&tok)
+            .json(&json!({ "feed_url": format!("{mock_base}/manifest-bad.json") }))
+            .send()
+            .await
+            .unwrap();
+        let bad_resp = http
+            .post(format!("{daemon_url}/api/ota/apply-web"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), 502);
+
+        server.abort();
+        mock_srv.abort();
+    }
+}
