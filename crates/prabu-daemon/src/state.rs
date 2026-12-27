@@ -311,7 +311,10 @@ impl AppState {
         }
 
         env.push(("PRABU_DAEMON_URL".into(), self.daemon_url.clone()));
-        env.push(("PRABU_TOKEN".into(), self.auth.token.clone()));
+        env.push((
+            "PRABU_TOKEN".into(),
+            self.auth.agent_token(session_id.unwrap_or_default()),
+        ));
         if let Some(sid) = session_id {
             env.push(("PRABU_SESSION_ID".into(), sid.to_string()));
         }

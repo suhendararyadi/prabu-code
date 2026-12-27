@@ -5,7 +5,7 @@ use prabu_box::{
 use prabu_core::{DbHandle, SessionStatus};
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -105,6 +105,10 @@ async fn main() -> Result<()> {
     }
 
     let env_token = std::env::var("PRABU_HOST_TOKEN").ok();
+    let has_env_token = env_token.is_some();
+    // Child processes inherit the environment, and agents must not see the host token.
+    std::env::remove_var("PRABU_HOST_TOKEN");
+    remove_stale_mcp_configs(&prefix_dir.join("tmp"));
     let auth = AuthState::load_or_generate(token_file.as_deref(), env_token, host.clone())?;
     let daemon_url = format!("http://{host}:{port}");
     let prabu_ctl_path = find_prabu_ctl(&prefix_dir);
@@ -143,7 +147,7 @@ async fn main() -> Result<()> {
 
     let addr = format!("{host}:{port}");
     tracing::info!("prabu-daemon listening on http://{addr} (data={}, web={})", data_dir.display(), web_dir.display());
-    if token_file.is_none() && std::env::var("PRABU_HOST_TOKEN").is_err() {
+    if token_file.is_none() && !has_env_token {
         tracing::info!("PRABU_HOST_TOKEN generated (ephemeral session)");
     }
 
@@ -270,6 +274,17 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Agents killed together with the daemon leave their MCP config, and its token, behind.
+fn remove_stale_mcp_configs(tmp_dir: &Path) {
+    for entry in std::fs::read_dir(tmp_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("prabu-mcp-") && name.ends_with(".json") {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 

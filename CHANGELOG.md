@@ -6,7 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Security
+- **Limited Tokens for Agents**: agents and terminals received the daemon's master token, which could also approve their own requests, delete sessions and replace saved API keys. Each session now gets its own token that only opens the `prabu_*` tools and `prabu-open-url`, and that stops working when the session is deleted or the app restarts.
+- **Approval Setting Cannot Be Raised**: an agent that must ask for approval can no longer start a worker or handoff that runs without asking.
+
 ### Fixed
+- **Terminal Says Why It Closed**: when chat takes over an agent, or refuses to open its terminal, the Terminal tab now explains it instead of showing `code ?`.
 - **Handoffs Carry Context**: a short instruction such as "continue" was copied into the goal, summary and next steps, leaving the next agent without context. Handoffs now include the original request, the latest user messages, the previous agent's last reply, and files changed by any engine, and point to `prabu_session_read` for the rest.
 - **Untouched Board Templates**: `PLAN.md`, `DECISIONS.md` and `BOARD.md` are no longer sent to agents until someone edits them.
 - **Crash on Long Non-ASCII Text**: shortening a diff, board document or file could panic when the cut fell inside a character such as `—`.

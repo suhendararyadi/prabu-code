@@ -2356,6 +2356,19 @@ code {
   font-weight: 600;
 }
 
+.term-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12.75px;
+  flex-shrink: 0;
+}
+
 .term-empty-actions {
   display: flex;
   flex-wrap: wrap;
