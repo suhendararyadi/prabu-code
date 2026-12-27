@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Fixed
+- **`grep` and `find` in Claude Code Sessions**: Claude's built-in replacements failed with exit code 127 under the glibc loader, so agents could mistake a failed search for no results. The launcher now restores the commands installed in the prefix, without modifying the official binary, and existing installations are updated when the app starts.
 - **One Agent Process per Session**: a finished turn no longer drops the cancel handle of the turn that replaced it, so a third message or **Stop** always reaches the running agent. Each session now waits for its previous agent process to exit before resuming the conversation.
 - **Terminal and Chat No Longer Compete**: opening the Terminal tab while chat is working is refused instead of starting a second `--resume` process, and a new chat message closes the agent terminal first. Agent terminals stopped by a signal are not replaced by a fresh agent.
 - **`pkg` / `prabu` / `prabu-ctl` After APK Updates**: links in `$PREFIX/bin` that still point to the previous APK directory are now detected and replaced.

@@ -99,6 +99,26 @@ pub fn inspect_native_claude_status(prefix: &Path) -> NativeClaudeStatus {
     }
 }
 
+/// Sourced by Claude Code before each Bash command through `CLAUDE_ENV_FILE`.
+///
+/// Claude shadows `grep`, `find` and `rg` with functions that re-run its own
+/// executable. Started through the glibc loader, `/proc/self/exe` is the loader, so
+/// those functions fail. Removing them restores the commands installed in the prefix
+/// without modifying the official binary.
+const CLAUDE_ENV_SCRIPT: &str = "unset -f grep find rg 2>/dev/null || :\n";
+
+/// Rewrites the launcher of an existing installation so app updates reach it without
+/// reinstalling Claude Code. Launchers not written by Prabu Code are left alone.
+pub fn refresh_claude_native_wrapper(prefix: &Path, target_pkg: &[u8; 10]) -> Result<bool> {
+    let is_ours = std::fs::read_to_string(prefix.join("bin/claude"))
+        .is_ok_and(|script| script.contains("[Prabu Code]"));
+    if !is_ours {
+        return Ok(false);
+    }
+    write_claude_native_wrapper(prefix, target_pkg)?;
+    Ok(true)
+}
+
 pub fn write_claude_native_wrapper(prefix: &Path, target_pkg: &[u8; 10]) -> Result<PathBuf> {
     let pkg_str = std::str::from_utf8(target_pkg).unwrap_or("com.prb.cc");
     let shebang = if prefix.to_string_lossy().starts_with("/data/") {
@@ -136,6 +156,12 @@ pub fn write_claude_native_wrapper(prefix: &Path, target_pkg: &[u8; 10]) -> Resu
            export SHELL=\"${{SHELL:-$PREFIX_DIR/bin/bash}}\"\n\
          fi\n\
          export DISABLE_AUTOUPDATER=\"${{DISABLE_AUTOUPDATER:-1}}\"\n\
+         if [ -f \"$PREFIX_DIR/etc/claude-env.sh\" ]; then\n\
+           export CLAUDE_ENV_FILE=\"${{CLAUDE_ENV_FILE:-$PREFIX_DIR/etc/claude-env.sh}}\"\n\
+         fi\n\
+         if [ -x \"$PREFIX_DIR/bin/rg\" ]; then\n\
+           export USE_BUILTIN_RIPGREP=\"${{USE_BUILTIN_RIPGREP:-0}}\"\n\
+         fi\n\
          mkdir -p \"$TMPDIR\" 2>/dev/null || true\n\
          if [ -x \"$PREFIX_DIR/glibc/lib/ld-linux-aarch64.so.1\" ]; then\n\
            exec \"$PREFIX_DIR/glibc/lib/ld-linux-aarch64.so.1\" --library-path \"$PREFIX_DIR/glibc/lib\" \"$CLAUDE_ELF\" \"$@\"\n\
@@ -147,6 +173,12 @@ pub fn write_claude_native_wrapper(prefix: &Path, target_pkg: &[u8; 10]) -> Resu
            exit 1\n\
          fi\n"
     );
+
+    let env_script = prefix.join("etc/claude-env.sh");
+    if let Some(parent) = env_script.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&env_script, CLAUDE_ENV_SCRIPT)?;
 
     let bin_wrapper = prefix.join("bin/claude");
     if let Some(parent) = bin_wrapper.parent() {
@@ -603,6 +635,54 @@ mod tests {
         assert!(status.dns_configured);
         assert!(status.claude_installed);
         assert_eq!(status.claude_version.as_deref(), Some("2.1.358"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refreshed_wrapper_restores_system_search_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path();
+        let claude_dir = prefix.join("home/.local/share/claude");
+        for dir in ["glibc/lib", "bin"] {
+            std::fs::create_dir_all(prefix.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let loader = "#!/bin/sh\necho \"$CLAUDE_ENV_FILE $USE_BUILTIN_RIPGREP\"\n";
+        write_exec_file(&prefix.join("glibc/lib/ld-linux-aarch64.so.1"), loader).unwrap();
+        write_exec_file(&claude_dir.join("current"), "elf").unwrap();
+        write_exec_file(&prefix.join("bin/rg"), "rg").unwrap();
+
+        let wrapper = prefix.join("bin/claude");
+        write_exec_file(&wrapper, "#!/bin/sh\necho custom\n").unwrap();
+        assert!(!refresh_claude_native_wrapper(prefix, b"com.prb.cc").unwrap());
+        assert!(std::fs::read_to_string(&wrapper).unwrap().contains("custom"));
+
+        write_exec_file(&wrapper, "#!/bin/sh\necho '[Prabu Code] old'\n").unwrap();
+        assert!(refresh_claude_native_wrapper(prefix, b"com.prb.cc").unwrap());
+
+        let run = |user_env_file: Option<&str>| {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg(&wrapper)
+                .env("PREFIX", prefix)
+                .env("HOME", prefix.join("home"))
+                .env_remove("CLAUDE_ENV_FILE")
+                .env_remove("USE_BUILTIN_RIPGREP");
+            if let Some(file) = user_env_file {
+                cmd.env("CLAUDE_ENV_FILE", file);
+            }
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+        let env_script = prefix.join("etc/claude-env.sh");
+        assert_eq!(run(None).trim(), format!("{} 0", env_script.display()));
+        assert_eq!(run(Some("/custom.sh")).trim(), "/custom.sh 0");
+
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("grep() { echo shadowed; }; . \"$0\"; echo beta | grep beta")
+            .arg(&env_script)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "beta");
     }
 
     #[tokio::test]
