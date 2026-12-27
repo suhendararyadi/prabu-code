@@ -13,7 +13,7 @@ use tar::{Archive, EntryType};
 use tokio::io::AsyncWriteExt;
 
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CURRENT_VERSION_CODE: u64 = 14;
+pub const CURRENT_VERSION_CODE: u64 = 16;
 pub const DEFAULT_OTA_FEED_URL: &str = "suhendararyadi/prabu-code";
 
 pub const SETTING_OTA_FEED_URL: &str = "ota_feed_url";
@@ -671,6 +671,16 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use tar::{Builder, Header};
+
+    #[test]
+    fn versions_match_the_android_app() {
+        let manifest = include_str!("../../../android/AndroidManifest.xml");
+        let installer =
+            include_str!("../../../android/src/com/prb/cc/RuntimeInstaller.java");
+        assert!(manifest.contains(&format!("android:versionCode=\"{CURRENT_VERSION_CODE}\"")));
+        assert!(manifest.contains(&format!("android:versionName=\"{CURRENT_APP_VERSION}\"")));
+        assert!(installer.contains(&format!("STAMP_VERSION = \"{CURRENT_APP_VERSION}\"")));
+    }
 
     #[test]
     fn compares_semver_strings() {

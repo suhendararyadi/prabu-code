@@ -4,6 +4,12 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-27
+
+### Fixed
+- **Updates Found While the App Stays Open**: the update check ran only once at launch. It now runs again when you return to the app, at most once an hour.
+- **Repeated Update Offer**: v1.2.1 kept offering itself as an update because the daemon still carried the previous build number. A test now keeps the version numbers in step.
+
 ## [1.2.1] - 2026-12-27
 
 ### Fixed

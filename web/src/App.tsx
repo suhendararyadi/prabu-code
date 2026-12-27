@@ -56,6 +56,8 @@ import { NewSessionModal } from "./components/NewSessionModal";
 import type { SettingsTab } from "./components/SettingsModal";
 import { BottomSheet, SheetOptionRow } from "./components/BottomSheet";
 
+const OTA_RECHECK_MS = 60 * 60 * 1000;
+
 const TerminalPane = React.lazy(() =>
   import("./components/TerminalPane").then((m) => ({ default: m.TerminalPane }))
 );
@@ -231,6 +233,7 @@ export const App: React.FC = () => {
   const [otaProgress, setOtaProgress] = useState<OtaProgressEvent | null>(null);
   const [otaBannerDismissed, setOtaBannerDismissed] = useState(false);
   const [otaApplyingWeb, setOtaApplyingWeb] = useState(false);
+  const lastOtaCheckRef = useRef(0);
 
   const chatOverlayCloserRef = useRef<(() => boolean) | null>(null);
   const termOverlayCloserRef = useRef<(() => boolean) | null>(null);
@@ -466,6 +469,25 @@ export const App: React.FC = () => {
     [notify]
   );
 
+  const autoCheckOta = useCallback(async () => {
+    lastOtaCheckRef.current = Date.now();
+    try {
+      const st = await api.otaStatus();
+      setOtaStatus(st);
+      if (st.last_check) {
+        setOtaCheck(st.last_check);
+      }
+      if (st.auto_check && st.feed_url.trim()) {
+        const res = await api.otaCheck();
+        setOtaCheck(res);
+        const refreshed = await api.otaStatus();
+        setOtaStatus(refreshed);
+      }
+    } catch {
+      // stay silent when offline or the feed is unreachable
+    }
+  }, []);
+
   useEffect(() => {
     const boot = async () => {
       const tok = getHostToken();
@@ -477,24 +499,25 @@ export const App: React.FC = () => {
         }
       }
       await loadWorkspace();
-      try {
-        const st = await api.otaStatus();
-        setOtaStatus(st);
-        if (st.last_check) {
-          setOtaCheck(st.last_check);
-        }
-        if (st.auto_check && st.feed_url.trim()) {
-          const res = await api.otaCheck();
-          setOtaCheck(res);
-          const refreshed = await api.otaStatus();
-          setOtaStatus(refreshed);
-        }
-      } catch {
-        // stay silent when offline or feed is unreachable on launch
-      }
+      await autoCheckOta();
     };
     boot();
-  }, [loadWorkspace]);
+  }, [loadWorkspace, autoCheckOta]);
+
+  // The app can stay open for days, so look for updates again when the user returns to it.
+  useEffect(() => {
+    const onVisible = () => {
+      if (
+        document.visibilityState === "visible" &&
+        lastOtaCheckRef.current > 0 &&
+        Date.now() - lastOtaCheckRef.current > OTA_RECHECK_MS
+      ) {
+        autoCheckOta();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [autoCheckOta]);
 
   const handleQuickApplyWebOta = useCallback(async () => {
     setOtaApplyingWeb(true);
