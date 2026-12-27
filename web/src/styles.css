@@ -3514,6 +3514,18 @@ code {
 .context-offer-text {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.context-offer-text span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
