@@ -14,6 +14,16 @@ fn sanitize_session_id(raw: &str) -> Option<String> {
     }
 }
 
+/// Runs `resume` and falls back to `fresh` only when the agent itself reports a
+/// failure. An agent stopped by a signal must stay stopped, not be replaced.
+fn resume_or_fresh(resume: &str, fresh: &str) -> String {
+    format!(
+        "{resume} || {{ rc=$?; [ $rc -ge 128 ] && exit $rc; \
+         echo '[Prabu Code] Could not resume the previous session. Starting a new one.'; \
+         exec {fresh}; }}"
+    )
+}
+
 /// Builds a direct native `glibc` (`ld-linux-aarch64.so.1`) launch command
 /// for running Anthropic's official unmodified Linux ARM64 Claude Code binary.
 /// When `resume_session_id` is supplied and `command` is `"claude"`, attempts
@@ -30,8 +40,9 @@ pub fn build_native_glibc_claude_launch(
     };
     let prefix_str = prefix_dir.to_string_lossy();
     let exec_expr = match resume_session_id.and_then(sanitize_session_id) {
-        Some(sid) if cmd == "claude" => format!(
-            "\"$TARGET_BIN\" --resume \"{sid}\" || exec \"$TARGET_BIN\""
+        Some(sid) if cmd == "claude" => resume_or_fresh(
+            &format!("\"$TARGET_BIN\" --resume \"{sid}\""),
+            "\"$TARGET_BIN\"",
         ),
         _ => "exec \"$TARGET_BIN\"".to_string(),
     };
@@ -71,8 +82,9 @@ pub fn build_native_opencode_launch(
 ) -> (String, Vec<String>) {
     let prefix_str = prefix_dir.to_string_lossy();
     let exec_expr = match resume_session_id.and_then(sanitize_session_id) {
-        Some(sid) => format!(
-            "\"$TARGET_BIN\" --session \"{sid}\" || exec \"$TARGET_BIN\""
+        Some(sid) => resume_or_fresh(
+            &format!("\"$TARGET_BIN\" --session \"{sid}\""),
+            "\"$TARGET_BIN\"",
         ),
         None => "exec \"$TARGET_BIN\"".to_string(),
     };
@@ -104,8 +116,9 @@ pub fn build_native_agy_launch(
 ) -> (String, Vec<String>) {
     let prefix_str = prefix_dir.to_string_lossy();
     let exec_expr = match resume_session_id.and_then(sanitize_session_id) {
-        Some(sid) => format!(
-            "\"$TARGET_BIN\" --conversation \"{sid}\" || exec \"$TARGET_BIN\""
+        Some(sid) => resume_or_fresh(
+            &format!("\"$TARGET_BIN\" --conversation \"{sid}\""),
+            "\"$TARGET_BIN\"",
         ),
         None => "exec \"$TARGET_BIN\"".to_string(),
     };
@@ -140,8 +153,9 @@ pub fn build_native_codex_launch(
 ) -> (String, Vec<String>) {
     let prefix_str = prefix_dir.to_string_lossy();
     let exec_expr = match resume_session_id.and_then(sanitize_session_id) {
-        Some(sid) => format!(
-            "\"$TARGET_BIN\" resume \"{sid}\" || exec \"$TARGET_BIN\""
+        Some(sid) => resume_or_fresh(
+            &format!("\"$TARGET_BIN\" resume \"{sid}\""),
+            "\"$TARGET_BIN\"",
         ),
         None => "exec \"$TARGET_BIN\"".to_string(),
     };
@@ -188,8 +202,9 @@ pub fn build_native_cli_tui_launch(
         format!(" {base_joined}")
     };
     let exec_expr = match (resume_flag, resume_session_id.and_then(sanitize_session_id)) {
-        (Some(flag), Some(sid)) => format!(
-            "\"$TARGET_BIN\"{base_suffix} {flag} \"{sid}\" || exec \"$TARGET_BIN\"{base_suffix}"
+        (Some(flag), Some(sid)) => resume_or_fresh(
+            &format!("\"$TARGET_BIN\"{base_suffix} {flag} \"{sid}\""),
+            &format!("\"$TARGET_BIN\"{base_suffix}"),
         ),
         _ => format!("exec \"$TARGET_BIN\"{base_suffix}"),
     };
@@ -359,7 +374,7 @@ mod tests {
         let (_, resumed_args) =
             build_native_glibc_claude_launch(prefix, "claude", Some("sess_abc-123"));
         assert!(resumed_args[1].contains("--resume \"sess_abc-123\""));
-        assert!(resumed_args[1].contains("|| exec \"$TARGET_BIN\""));
+        assert!(resumed_args[1].contains("exec \"$TARGET_BIN\"; }"));
 
         let cfg = BridgeConfig {
             id: "b-native".into(),
@@ -393,7 +408,7 @@ mod tests {
 
         let (_, ses_args) = build_native_opencode_launch(prefix, Some("ses_4f2a1c"));
         assert!(ses_args[1].contains("--session \"ses_4f2a1c\""));
-        assert!(ses_args[1].contains("|| exec \"$TARGET_BIN\""));
+        assert!(ses_args[1].contains("exec \"$TARGET_BIN\"; }"));
     }
 
     #[test]
@@ -407,7 +422,7 @@ mod tests {
 
         let (_, res_args) = build_native_agy_launch(prefix, Some("conv_9a8b"));
         assert!(res_args[1].contains("--conversation \"conv_9a8b\""));
-        assert!(res_args[1].contains("|| exec \"$TARGET_BIN\""));
+        assert!(res_args[1].contains("exec \"$TARGET_BIN\"; }"));
     }
 
     #[test]
@@ -421,7 +436,7 @@ mod tests {
 
         let (_, res_args) = build_native_codex_launch(prefix, Some("thr_123-xy"));
         assert!(res_args[1].contains("resume \"thr_123-xy\""));
-        assert!(res_args[1].contains("|| exec \"$TARGET_BIN\""));
+        assert!(res_args[1].contains("exec \"$TARGET_BIN\"; }"));
     }
 
     #[test]

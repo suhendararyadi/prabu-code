@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, oneshot, watch, RwLock};
 
@@ -66,6 +67,86 @@ pub enum WsBroadcast {
     },
 }
 
+struct ActiveTurn {
+    id: u64,
+    cancel: watch::Sender<bool>,
+}
+
+/// Keeps at most one agent process driving each session, whether it was started
+/// by a chat turn or by a terminal that resumes the same conversation.
+#[derive(Clone, Default)]
+pub struct SessionRuns {
+    next_id: Arc<AtomicU64>,
+    turns: Arc<Mutex<HashMap<String, ActiveTurn>>>,
+    locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    tuis: Arc<Mutex<HashMap<String, Vec<String>>>>,
+}
+
+impl SessionRuns {
+    /// Cancels the session's current turn, if any, and registers a new one.
+    pub fn begin_turn(&self, session_id: &str) -> (u64, watch::Receiver<bool>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (cancel, cancel_rx) = watch::channel(false);
+        let previous = self
+            .turns
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), ActiveTurn { id, cancel });
+        if let Some(previous) = previous {
+            let _ = previous.cancel.send(true);
+        }
+        (id, cancel_rx)
+    }
+
+    /// Unregisters a finished turn. Returns `false` when a newer turn has already
+    /// replaced it, in which case the newer turn owns the session status.
+    pub fn finish_turn(&self, session_id: &str, turn_id: u64) -> bool {
+        let mut turns = self.turns.lock().unwrap();
+        if turns.get(session_id).is_some_and(|t| t.id == turn_id) {
+            turns.remove(session_id);
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel(&self, session_id: &str) -> bool {
+        match self.turns.lock().unwrap().get(session_id) {
+            Some(turn) => {
+                let _ = turn.cancel.send(true);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.turns.lock().unwrap().len()
+    }
+
+    /// Lock held for as long as an agent process may be running for the session.
+    pub fn lock_for(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.locks
+            .lock()
+            .unwrap()
+            .entry(session_id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    pub fn register_tui(&self, session_id: &str, pty_id: &str) {
+        self.tuis
+            .lock()
+            .unwrap()
+            .entry(session_id.to_string())
+            .or_default()
+            .push(pty_id.to_string());
+    }
+
+    pub fn take_tuis(&self, session_id: &str) -> Vec<String> {
+        self.tuis.lock().unwrap().remove(session_id).unwrap_or_default()
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: DbHandle,
@@ -79,7 +160,7 @@ pub struct AppState {
     pub prabu_ctl_path: Option<PathBuf>,
     pub event_tx: broadcast::Sender<WsBroadcast>,
     pub secrets: Arc<RwLock<HashMap<String, String>>>,
-    pub active_cancels: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    pub runs: SessionRuns,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
     pub max_workers: Arc<RwLock<usize>>,
     pub acp: prabu_agents::AcpManager,
@@ -123,7 +204,7 @@ impl AppState {
             prabu_ctl_path,
             event_tx,
             secrets: Arc::new(RwLock::new(initial_secrets)),
-            active_cancels: Arc::new(Mutex::new(HashMap::new())),
+            runs: SessionRuns::default(),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             max_workers: Arc::new(RwLock::new(max_workers.max(1))),
             acp: prabu_agents::AcpManager::new(),
@@ -243,15 +324,24 @@ impl AppState {
     }
 
     pub fn cancel_session(&self, session_id: &str) -> bool {
-        if let Some(tx) = self.active_cancels.lock().unwrap().get(session_id) {
-            let _ = tx.send(true);
-            return true;
-        }
-        false
+        self.runs.cancel(session_id)
+    }
+
+    /// Stops agent terminals that resumed this session's conversation. Plain shells
+    /// and dev servers opened from the session are left alone.
+    pub fn close_agent_tuis(&self, session_id: &str) -> usize {
+        self.runs
+            .take_tuis(session_id)
+            .iter()
+            .filter(|id| {
+                let alive = self.pty.info(id).is_ok_and(|info| info.alive);
+                self.pty.kill(id).is_ok() && alive
+            })
+            .count()
     }
 
     pub fn active_turn_count(&self) -> usize {
-        self.active_cancels.lock().unwrap().len()
+        self.runs.active_count()
     }
 }
 

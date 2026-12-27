@@ -4,6 +4,12 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **One Agent Process per Session**: a finished turn no longer drops the cancel handle of the turn that replaced it, so a third message or **Stop** always reaches the running agent. Each session now waits for its previous agent process to exit before resuming the conversation.
+- **Terminal and Chat No Longer Compete**: opening the Terminal tab while chat is working is refused instead of starting a second `--resume` process, and a new chat message closes the agent terminal first. Agent terminals stopped by a signal are not replaced by a fresh agent.
+
 ## [1.2.0] - 2026-12-27
 
 ### Added

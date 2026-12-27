@@ -110,6 +110,20 @@ pub async fn set_session_status(
     Ok(())
 }
 
+pub const AGENT_BUSY_IN_CHAT: &str =
+    "The agent is still working in chat. Stop the turn or wait for it to finish before opening it in the terminal.";
+
+/// Command name of the agent TUI that shares its conversation with this session's chat.
+pub fn session_tui_command(kind: &AgentKind) -> Option<&'static str> {
+    match kind {
+        AgentKind::ClaudeBridge => Some("claude"),
+        AgentKind::OpenCodeAcp => Some("opencode"),
+        AgentKind::AgyCli => Some("agy"),
+        AgentKind::CodexCli => Some("codex"),
+        _ => None,
+    }
+}
+
 pub async fn is_native_claude_session(state: &AppState, session: &Session) -> bool {
     if session.agent_kind != AgentKind::ClaudeBridge {
         return false;
@@ -158,14 +172,13 @@ pub async fn start_turn(
         .await?;
     }
 
-    set_session_status(&state, &session_id, SessionStatus::Working, Some(false)).await?;
-
     let is_native_claude = is_native_claude_session(&state, &session).await;
 
     // Terminal-only or remote SSH/custom bridge sessions operate via live PTY.
     if matches!(session.agent_kind, AgentKind::PtyTerminal)
         || (session.agent_kind == AgentKind::ClaudeBridge && !is_native_claude)
     {
+        set_session_status(&state, &session_id, SessionStatus::Working, Some(false)).await?;
         let pty_id = ensure_session_pty(&state, &session, &worktree).await?;
         if !prompt.trim().is_empty() {
             let line = format!("{}\r", prompt.trim_end());
@@ -186,12 +199,6 @@ pub async fn start_turn(
 
     // Cancel any previous running turn on this session.
     state.cancel_session(&session_id);
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    state
-        .active_cancels
-        .lock()
-        .unwrap()
-        .insert(session_id.clone(), cancel_tx);
 
     // Gather history (excluding the trailing user message we are sending now).
     let raw_events = state.db.list_events(session_id.clone(), 40).await?;
@@ -221,6 +228,14 @@ pub async fn start_turn(
     }
 
     let req = build_agent_request(&state, &session, &worktree, &project, prompt, history).await;
+
+    let (turn_id, cancel_rx) = state.runs.begin_turn(&session_id);
+    if let Err(e) =
+        set_session_status(&state, &session_id, SessionStatus::Working, Some(false)).await
+    {
+        state.runs.finish_turn(&session_id, turn_id);
+        return Err(e);
+    }
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentStreamEvent>();
     let executor: Arc<dyn ToolExecutor> = Arc::new(DaemonToolExecutor {
@@ -406,7 +421,18 @@ pub async fn start_turn(
     let sid_done = session_id.clone();
 
     tokio::spawn(async move {
+        // Wait for the previous agent process to exit before resuming its conversation.
+        let _run = state_done.runs.lock_for(&sid_done).lock_owned().await;
+        if state_done.close_agent_tuis(&sid_done) > 0 {
+            let _ = ev_tx.send(AgentStreamEvent::Notice {
+                level: "info".into(),
+                text: "Closed the agent terminal because this chat is now driving the session."
+                    .into(),
+            });
+        }
+
         let run_res = match agent_kind {
+            _ if *cancel_rx.borrow() => Ok(()),
             k if k.is_acp() => {
                 state_done
                     .acp
@@ -650,8 +676,9 @@ pub async fn start_turn(
             status = SessionStatus::Error;
         }
 
-        state_done.active_cancels.lock().unwrap().remove(&sid_done);
-        let _ = set_session_status(&state_done, &sid_done, status, Some(true)).await;
+        if state_done.runs.finish_turn(&sid_done, turn_id) {
+            let _ = set_session_status(&state_done, &sid_done, status, Some(true)).await;
+        }
     });
 
     Ok(())
@@ -805,6 +832,22 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
         }
     }
 
+    let is_agent_tui = !matches!(
+        session.agent_kind,
+        AgentKind::PtyTerminal | AgentKind::DirectLlm | AgentKind::GenericAcp
+    );
+    let _run = if is_agent_tui {
+        let guard = state
+            .runs
+            .lock_for(&session.id)
+            .try_lock_owned()
+            .map_err(|_| anyhow!(AGENT_BUSY_IN_CHAT))?;
+        state.close_agent_tuis(&session.id);
+        Some(guard)
+    } else {
+        None
+    };
+
     let (raw_bin, args) = match session.agent_kind {
         AgentKind::OpenCodeAcp => {
             // Release idle ACP child before launching TUI so OpenCode SQLite state is not contested.
@@ -942,6 +985,9 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
     state
         .pty
         .spawn(pty_id.clone(), &bin, &args, wt_path, &env, 32, 100)?;
+    if is_agent_tui {
+        state.runs.register_tui(&session.id, &pty_id);
+    }
     state
         .db
         .update_session_pty(session.id.clone(), Some(pty_id.clone()))

@@ -1315,6 +1315,7 @@ async fn delete_session(
         return r;
     }
     state.cancel_session(&id);
+    state.close_agent_tuis(&id);
     state.acp.close_session(&id).await;
     if let Ok(Some(s)) = state.db.get_session(id.clone()).await {
         if let Some(pid) = s.pty_id {
@@ -1879,6 +1880,22 @@ async fn spawn_pty(
         .unwrap_or_else(|| format!("pty-{}", &Uuid::new_v4().to_string()[..8]));
 
     let trimmed_cmd = body.command.as_deref().map(str::trim).unwrap_or("");
+    let mut agent_tui_run = None;
+    if let Some(sid) = body.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Ok(Some(sess)) = state.db.get_session(sid.to_string()).await {
+            if body.args.is_empty()
+                && orchestrator::session_tui_command(&sess.agent_kind) == Some(trimmed_cmd)
+            {
+                match state.runs.lock_for(sid).try_lock_owned() {
+                    Ok(guard) => agent_tui_run = Some(guard),
+                    Err(_) => {
+                        return err_resp(StatusCode::CONFLICT, orchestrator::AGENT_BUSY_IN_CHAT)
+                    }
+                }
+                state.close_agent_tuis(sid);
+            }
+        }
+    }
     let (cmd, args) = if trimmed_cmd == "claude" && body.args.is_empty() {
         let resume_sid = match body.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(sid) => state
@@ -2029,6 +2046,9 @@ async fn spawn_pty(
     {
         Ok(info) => {
             if let Some(sid) = body.session_id.filter(|s| !s.trim().is_empty()) {
+                if agent_tui_run.is_some() {
+                    state.runs.register_tui(&sid, &info.id);
+                }
                 let _ = state
                     .db
                     .update_session_pty(sid.clone(), Some(info.id.clone()))
