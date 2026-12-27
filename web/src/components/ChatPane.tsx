@@ -110,6 +110,7 @@ const CODEX_EFFORTS = [
 type ComposerSheet =
   | null
   | { kind: "actions" }
+  | { kind: "context" }
   | { kind: "project" }
   | { kind: "quick_agent" }
   | { kind: "claude_model" }
@@ -165,7 +166,8 @@ interface ChatPaneProps {
   onOpenClaudeSettings: () => void;
   onComposerDraftChange: (val: string) => void;
   onSendPrompt: (text: string, contextFrom?: string) => void;
-  contextSource: Session | null;
+  contextSources: Session[];
+  suggestedContext: Session | null;
   onCancelTurn: () => void;
   onResolveApproval: (id: string, approved: boolean) => void;
   onJumpSession: (id: string) => void;
@@ -633,7 +635,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onOpenClaudeSettings,
   onComposerDraftChange,
   onSendPrompt,
-  contextSource,
+  contextSources,
+  suggestedContext,
   onCancelTurn,
   onResolveApproval,
   onJumpSession,
@@ -658,11 +661,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [attachments, setAttachments] = useState<Array<AttachmentInfo & { previewUrl: string }>>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [contextChoice, setContextChoice] = useState<"offered" | "added" | "dismissed">("offered");
+  const [pickedContextId, setPickedContextId] = useState<string | null>(null);
+  const contextSource =
+    contextSources.find((s) => s.id === pickedContextId) ?? suggestedContext;
   const [pickerDismissed, setPickerDismissed] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
   const [voiceListening, setVoiceListening] = useState(false);
   useEffect(() => {
     setContextChoice("offered");
+    setPickedContextId(null);
   }, [session?.id]);
 
   const draftRef = useRef(composerDraft);
@@ -1014,6 +1021,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
     onSendPrompt(finalPrompt, contextChoice === "added" ? contextSource?.id : undefined);
     setContextChoice("offered");
+    setPickedContextId(null);
     onComposerDraftChange("");
     setIsNearBottom(true);
     window.requestAnimationFrame(() => {
@@ -1584,11 +1592,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           {session && contextSource && contextChoice !== "dismissed" && (
             <div className="context-offer">
               <ArrowRightLeft size={14} />
-              <span className="context-offer-text">
-                {contextChoice === "added"
-                  ? `Context from “${contextSource.title}” will be sent along`
-                  : `Bring context from “${contextSource.title}”?`}
-              </span>
+              <button
+                type="button"
+                className="context-offer-text"
+                onClick={() => setSheet({ kind: "context" })}
+                disabled={contextSources.length < 2}
+                title="Choose another session"
+              >
+                <span>
+                  {contextChoice === "added"
+                    ? `Context from “${contextSource.title}” will be sent along`
+                    : `Bring context from “${contextSource.title}”?`}
+                </span>
+                {contextSources.length > 1 && <ChevronDown size={13} />}
+              </button>
               {contextChoice === "offered" && (
                 <button
                   type="button"
@@ -1890,6 +1907,28 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       </div>
 
       {/* Bottom Sheets */}
+      <BottomSheet
+        open={sheet?.kind === "context"}
+        title="Bring context from"
+        onClose={() => setSheet(null)}
+      >
+        {contextSources.map((s) => (
+          <SheetOptionRow
+            key={s.id}
+            label={s.title}
+            description={agentLabel(s.agent_kind)}
+            badge={s.status === "error" ? "Last turn failed" : undefined}
+            badgeTone="muted"
+            selected={s.id === contextSource?.id}
+            onClick={() => {
+              setPickedContextId(s.id);
+              setContextChoice("added");
+              setSheet(null);
+            }}
+          />
+        ))}
+      </BottomSheet>
+
       <BottomSheet
         open={sheet?.kind === "actions"}
         title="Actions"

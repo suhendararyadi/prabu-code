@@ -974,24 +974,33 @@ export const App: React.FC = () => {
     }
   };
 
-  // Work that moved on in another session since this one was last used.
-  const contextSource = useMemo(() => {
-    if (!activeSession || activeSession.agent_kind === "pty_terminal") return null;
+  // Sessions of this project whose context can go along with a message, latest first.
+  const contextSources = useMemo(() => {
+    if (!activeSession || activeSession.agent_kind === "pty_terminal") return [];
     return sessions
       .filter(
         (s) =>
           s.project_id === activeSession.project_id &&
           s.id !== activeSession.id &&
-          s.parent_session_id !== activeSession.id &&
-          s.agent_kind !== "pty_terminal" &&
-          Date.parse(s.updated_at) > Date.parse(activeSession.updated_at)
+          s.agent_kind !== "pty_terminal"
       )
-      .reduce<Session | null>(
-        (latest, s) =>
-          !latest || Date.parse(s.updated_at) > Date.parse(latest.updated_at) ? s : latest,
-        null
-      );
+      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
   }, [sessions, activeSession]);
+
+  // Suggest one when work moved on elsewhere, or when the last turn here failed and may
+  // be sent again. A session that ended in an error has nothing new to pass on.
+  const suggestedContext = useMemo(() => {
+    if (!activeSession) return null;
+    return (
+      contextSources.find(
+        (s) =>
+          s.status !== "error" &&
+          s.parent_session_id !== activeSession.id &&
+          (activeSession.status === "error" ||
+            Date.parse(s.updated_at) > Date.parse(activeSession.updated_at))
+      ) ?? null
+    );
+  }, [contextSources, activeSession]);
 
   const handleOpenTerminal = useCallback(
     async (targetSession?: Session | null) => {
@@ -1781,7 +1790,8 @@ export const App: React.FC = () => {
                 onOpenClaudeSettings={() => openSettings("engines")}
                 onComposerDraftChange={setComposerDraft}
                 onSendPrompt={handleSendPrompt}
-                contextSource={contextSource}
+                contextSources={contextSources}
+                suggestedContext={suggestedContext}
                 onCancelTurn={handleCancelTurn}
                 onResolveApproval={handleResolveApproval}
                 onJumpSession={(id) => handleSelectSession(id)}
