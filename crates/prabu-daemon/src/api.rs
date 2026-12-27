@@ -1925,9 +1925,9 @@ async fn spawn_pty(
             if body.args.is_empty()
                 && orchestrator::session_tui_command(&sess.agent_kind) == Some(trimmed_cmd)
             {
-                match state.runs.lock_for(sid).try_lock_owned() {
-                    Ok(guard) => agent_tui_run = Some(guard),
-                    Err(_) => {
+                match state.runs.lock_for_terminal(sid).await {
+                    Some(guard) => agent_tui_run = Some(guard),
+                    None => {
                         return err_resp(StatusCode::CONFLICT, orchestrator::AGENT_BUSY_IN_CHAT)
                     }
                 }

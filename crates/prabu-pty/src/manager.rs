@@ -54,7 +54,10 @@ fn open_pty_pair(rows: u16, cols: u16) -> Result<(RawFd, RawFd)> {
             CStr::from_ptr(ptr).to_owned()
         };
 
-        let slave = libc::open(slave_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        let slave = libc::open(
+            slave_path.as_ptr(),
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+        );
         if slave < 0 {
             let err = std::io::Error::last_os_error();
             libc::close(master);
@@ -170,7 +173,7 @@ impl PtyManager {
         let (master_fd, slave_fd) = open_pty_pair(rows, cols)?;
 
         // Dup master for independent read and write File handles.
-        let read_fd = unsafe { libc::dup(master_fd) };
+        let read_fd = unsafe { libc::fcntl(master_fd, libc::F_DUPFD_CLOEXEC, 0) };
         if read_fd < 0 {
             let err = std::io::Error::last_os_error();
             unsafe {
@@ -476,6 +479,40 @@ mod tests {
         }
         assert!(ok, "expected hello-pty output and OSC 7501 Working status");
         let _ = mgr.kill("test-pty-1");
+    }
+
+    /// A terminal only ends once every copy of its descriptors is closed.
+    #[test]
+    fn other_processes_do_not_inherit_terminals() {
+        let mgr = PtyManager::new();
+        let args = ["-c".to_string(), "sleep 30".to_string()];
+        mgr.spawn("test-fd-1".into(), "/bin/sh", &args, Path::new("/"), &[], 24, 80)
+            .unwrap();
+        let (master, slave) = open_pty_pair(24, 80).unwrap();
+        let slave_path = std::fs::read_link(format!("/proc/self/fd/{slave}")).unwrap();
+
+        let mut other = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let inherited: Vec<_> = std::fs::read_dir(format!("/proc/{}/fd", other.id()))
+            .unwrap()
+            .flatten()
+            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+            .filter(|path| *path == slave_path || path.ends_with("ptmx"))
+            .collect();
+
+        let _ = other.kill();
+        let _ = other.wait();
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+        mgr.kill("test-fd-1").unwrap();
+        assert!(inherited.is_empty(), "inherited {inherited:?}");
     }
 
     #[cfg(unix)]
