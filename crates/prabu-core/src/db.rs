@@ -495,21 +495,7 @@ impl DbHandle {
                  FROM events WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2",
             )?;
             let mut rows = stmt
-                .query_map(params![session_id, limit as i64], |row| {
-                    let payload_str: String = row.get(3)?;
-                    let payload: CanonicalEventKind = serde_json::from_str(&payload_str)
-                        .unwrap_or(CanonicalEventKind::SystemNotice {
-                            level: "error".into(),
-                            text: format!("corrupt event payload: {payload_str}"),
-                        });
-                    Ok(CanonicalEvent {
-                        id: row.get(0)?,
-                        session_id: row.get(1)?,
-                        seq: row.get(2)?,
-                        payload,
-                        created_at: parse_dt(&row.get::<_, String>(4)?),
-                    })
-                })?
+                .query_map(params![session_id, limit as i64], event_from_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.reverse();
             Ok(rows)
@@ -525,25 +511,43 @@ impl DbHandle {
                  ORDER BY seq ASC",
             )?;
             let rows = stmt
-                .query_map(params![session_id], |row| {
-                    let payload_str: String = row.get(3)?;
-                    let payload = serde_json::from_str(&payload_str).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            3,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?;
-                    Ok(CanonicalEvent {
-                        id: row.get(0)?,
-                        session_id: row.get(1)?,
-                        seq: row.get(2)?,
-                        payload,
-                        created_at: parse_dt(&row.get::<_, String>(4)?),
-                    })
-                })?
+                .query_map(params![session_id], event_from_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
+        })
+        .await
+    }
+
+    /// The latest messages between the user and the agent, without tool activity.
+    pub async fn list_messages(
+        &self,
+        session_id: String,
+        limit: usize,
+    ) -> Result<Vec<CanonicalEvent>> {
+        self.run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, seq, payload_json, created_at FROM events
+                 WHERE session_id = ?1
+                   AND json_extract(payload_json, '$.type') IN ('user_message', 'assistant_message')
+                 ORDER BY seq DESC LIMIT ?2",
+            )?;
+            let mut rows = stmt
+                .query_map(params![session_id, limit as i64], event_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.reverse();
+            Ok(rows)
+        })
+        .await
+    }
+
+    pub async fn update_event(&self, event: CanonicalEvent) -> Result<()> {
+        let payload_json = serde_json::to_string(&event.payload)?;
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE events SET payload_json = ?1 WHERE id = ?2",
+                params![payload_json, event.id],
+            )?;
+            Ok(())
         })
         .await
     }
@@ -560,21 +564,7 @@ impl DbHandle {
                  FROM events WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
             )?;
             let rows = stmt
-                .query_map(params![session_id, since_seq, limit as i64], |row| {
-                    let payload_str: String = row.get(3)?;
-                    let payload: CanonicalEventKind = serde_json::from_str(&payload_str)
-                        .unwrap_or(CanonicalEventKind::SystemNotice {
-                            level: "error".into(),
-                            text: format!("corrupt event payload: {payload_str}"),
-                        });
-                    Ok(CanonicalEvent {
-                        id: row.get(0)?,
-                        session_id: row.get(1)?,
-                        seq: row.get(2)?,
-                        payload,
-                        created_at: parse_dt(&row.get::<_, String>(4)?),
-                    })
-                })?
+                .query_map(params![session_id, since_seq, limit as i64], event_from_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })
@@ -926,6 +916,21 @@ fn init_schema(conn: &Connection) -> Result<()> {
          );",
     )?;
     Ok(())
+}
+
+fn event_from_row(row: &rusqlite::Row) -> rusqlite::Result<CanonicalEvent> {
+    let payload_str: String = row.get(3)?;
+    let payload = serde_json::from_str(&payload_str).unwrap_or(CanonicalEventKind::SystemNotice {
+        level: "error".into(),
+        text: format!("corrupt event payload: {payload_str}"),
+    });
+    Ok(CanonicalEvent {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        seq: row.get(2)?,
+        payload,
+        created_at: parse_dt(&row.get::<_, String>(4)?),
+    })
 }
 
 fn parse_dt(s: &str) -> DateTime<Utc> {

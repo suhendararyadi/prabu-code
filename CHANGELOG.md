@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - **Better Context Suggestions**: the composer no longer suggests a session whose last turn failed, offers context again when your own message failed, and lets you tap the name to choose another session.
+- **Repeated Tool Calls**: OpenCode, AGY and other ACP agents recorded the same tool call up to three times. Each call is now recorded once and updated as details arrive.
+- **Reading Other Sessions**: `prabu_session_read` shortens long tool input and output, and can return only the messages (`messages_only`), so agents spend fewer tokens on it.
 
 ## [1.3.0] - 2026-12-27
 

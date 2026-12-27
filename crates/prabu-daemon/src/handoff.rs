@@ -21,6 +21,16 @@ pub fn truncate_text(text: &mut String, max_bytes: usize) {
     text.push_str("\n... [truncated]");
 }
 
+/// Shortens every string inside a JSON value.
+pub fn shorten_strings(value: &mut Value, max_bytes: usize) {
+    match value {
+        Value::String(text) => truncate_text(text, max_bytes),
+        Value::Array(items) => items.iter_mut().for_each(|v| shorten_strings(v, max_bytes)),
+        Value::Object(map) => map.values_mut().for_each(|v| shorten_strings(v, max_bytes)),
+        _ => {}
+    }
+}
+
 fn one_line(text: &str, max_chars: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(max_chars) {

@@ -1275,6 +1275,13 @@ if len(sys.argv) > 1 and sys.argv[1] == "acp":
             print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"agy-conv-9","configOptions":[]}}), flush=True)
         elif m == "session/prompt":
             sid = msg["params"]["sessionId"]
+            for update in [
+                {"sessionUpdate":"tool_call","toolCallId":"c1","title":"shell","status":"pending","rawInput":{}},
+                {"sessionUpdate":"tool_call_update","toolCallId":"c1","title":"ls -la","status":"in_progress","rawInput":{"command":"ls -la"}},
+                {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawInput":{"cwd":"/repo"}},
+                {"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"x" * 5000}}]},
+            ]:
+                print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":update}}), flush=True)
             print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"AGY reply ok"}}}}), flush=True)
             print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)
 else:
@@ -1433,6 +1440,35 @@ else:
             prabu_core::CanonicalEventKind::AssistantMessage { text } => text.contains("AGY reply ok"),
             _ => false,
         }));
+        // Updates to a tool call extend the recorded event instead of adding more
+        let calls: Vec<_> = agy_events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                prabu_core::CanonicalEventKind::ToolCall { tool_name, args, .. } => {
+                    Some((tool_name.as_str(), args))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "ls -la");
+        assert_eq!(calls[0].1["command"], "ls -la");
+        assert_eq!(calls[0].1["cwd"], "/repo");
+
+        // Agents reading the session get shortened tool output, or only the messages
+        let read = |messages_only, max| {
+            orchestrator::read_session_for_agent(&state, &agy_sess.id, 20, messages_only, max)
+        };
+        let output_len = |events: &[prabu_core::CanonicalEvent]| {
+            events.iter().find_map(|e| match &e.payload {
+                prabu_core::CanonicalEventKind::ToolResult { output, .. } => Some(output.len()),
+                _ => None,
+            })
+        };
+        assert!(output_len(&agy_events).unwrap() >= 5000);
+        assert!(output_len(&read(false, 2000).await.unwrap()).unwrap() < 2100);
+        let messages = read(true, 2000).await.unwrap();
+        assert_eq!(messages.len(), 2, "{messages:?}");
 
         let agy_attach: serde_json::Value = http
             .post(format!("{daemon_url}/api/sessions/{}/attach-tui", agy_sess.id))

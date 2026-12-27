@@ -764,7 +764,9 @@ export const App: React.FC = () => {
                   lastEventSeqRef.current = msg.event.seq;
                 }
                 setEvents((prev) =>
-                  prev.some((x) => x.id === msg.event.id) ? prev : [...prev, msg.event]
+                  prev.some((x) => x.id === msg.event.id)
+                    ? prev.map((x) => (x.id === msg.event.id ? msg.event : x))
+                    : [...prev, msg.event]
                 );
               }
               break;
