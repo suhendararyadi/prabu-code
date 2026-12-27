@@ -3,6 +3,7 @@ package com.prb.cc;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -181,8 +182,9 @@ public final class RuntimeInstaller {
 
     private static boolean isSymlink(File file) {
         try {
-            return Os.lstat(file.getAbsolutePath()) != null
-                    && !file.getAbsolutePath().equals(file.getCanonicalPath());
+            // lstat also recognises dangling links, which every APK update leaves behind
+            // because nativeLibraryDir moves.
+            return OsConstants.S_ISLNK(Os.lstat(file.getAbsolutePath()).st_mode);
         } catch (Exception e) {
             return false;
         }
