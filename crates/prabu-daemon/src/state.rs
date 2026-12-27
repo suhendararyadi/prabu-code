@@ -1,5 +1,5 @@
 use crate::auth::AuthState;
-use prabu_core::{ApprovalItem, CanonicalEvent, DbHandle, HandoffPacket, Session};
+use prabu_core::{AgentKind, ApprovalItem, CanonicalEvent, DbHandle, HandoffPacket, Session};
 use prabu_pty::PtyManager;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -23,6 +23,45 @@ pub const KNOWN_SECRET_KEYS: &[&str] = &[
     "ZHIPU_API_KEY",
     "KILOCODE_API_KEY",
 ];
+
+/// Saved settings an engine gets in its environment. Engines tied to one provider get
+/// only that provider's key. The others can use a model from any provider, so they get all.
+pub fn engine_secret_keys(kind: &AgentKind) -> &'static [&'static str] {
+    match kind {
+        AgentKind::ClaudeBridge => &["ANTHROPIC_API_KEY"],
+        AgentKind::AgyCli => &["GEMINI_API_KEY"],
+        AgentKind::CodexCli => &["OPENAI_API_KEY"],
+        AgentKind::KimiCli => &["MOONSHOT_API_KEY"],
+        AgentKind::MiniMaxCli => &["MINIMAX_API_KEY"],
+        AgentKind::DeepSeekCli => &["DEEPSEEK_API_KEY"],
+        AgentKind::ZCodeCli => &["ZHIPU_API_KEY"],
+        // The daemon calls the provider itself; the agent's shell commands need no key.
+        AgentKind::DirectLlm => &[],
+        AgentKind::OpenCodeAcp
+        | AgentKind::KiloCli
+        | AgentKind::QwenCli
+        | AgentKind::OpenClawCli
+        | AgentKind::HermesCli
+        | AgentKind::GenericAcp
+        | AgentKind::PtyTerminal => KNOWN_SECRET_KEYS,
+    }
+}
+
+/// Keys for a terminal running `command`: an engine's own keys, or all for a plain shell.
+pub fn terminal_secret_keys(command: &str) -> &'static [&'static str] {
+    let program = command.split_whitespace().next().unwrap_or_default();
+    let kind = match program.rsplit('/').next().unwrap_or_default() {
+        "claude" => AgentKind::ClaudeBridge,
+        "agy" => AgentKind::AgyCli,
+        "codex" => AgentKind::CodexCli,
+        "kimi" => AgentKind::KimiCli,
+        "mcode" => AgentKind::MiniMaxCli,
+        "dsh" => AgentKind::DeepSeekCli,
+        "zcode" => AgentKind::ZCodeCli,
+        _ => AgentKind::PtyTerminal,
+    };
+    engine_secret_keys(&kind)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -234,6 +273,17 @@ impl AppState {
         self.secrets.read().await.clone()
     }
 
+    /// Saved settings for a turn: all of them when the daemon calls the provider itself,
+    /// otherwise only what the engine's process may see.
+    pub async fn secrets_for_turn(&self, kind: &AgentKind) -> HashMap<String, String> {
+        let mut secrets = self.secrets_snapshot().await;
+        if *kind != AgentKind::DirectLlm {
+            let keys = engine_secret_keys(kind);
+            secrets.retain(|k, _| keys.contains(&k.as_str()));
+        }
+        secrets
+    }
+
     pub async fn secrets_status(&self) -> Value {
         let guard = self.secrets.read().await;
         let mut map = serde_json::Map::new();
@@ -258,7 +308,12 @@ impl AppState {
         Value::Object(map)
     }
 
-    pub async fn child_env(&self, session_id: Option<&str>) -> Vec<(String, String)> {
+    /// Environment for a child process, with only the saved settings named in `secret_keys`.
+    pub async fn child_env(
+        &self,
+        session_id: Option<&str>,
+        secret_keys: &[&str],
+    ) -> Vec<(String, String)> {
         let mut env = Vec::new();
         let bin_dir = self.prefix_dir.join("bin");
         let home_dir = self.prefix_dir.join("home");
@@ -331,7 +386,7 @@ impl AppState {
             env.push(("PRABU_SESSION_ID".into(), sid.to_string()));
         }
         for (k, v) in self.secrets.read().await.iter() {
-            if !v.is_empty() {
+            if !v.is_empty() && secret_keys.contains(&k.as_str()) {
                 env.push((k.clone(), v.clone()));
             }
         }

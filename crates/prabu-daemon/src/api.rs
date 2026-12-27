@@ -2,7 +2,7 @@ use crate::auth::agent_may_call;
 use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
-use crate::state::{AppState, WsBroadcast, KNOWN_SECRET_KEYS};
+use crate::state::{terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path as AxumPath, Query, Request, State};
@@ -815,7 +815,7 @@ async fn github_issues_handler(
     let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "worktree not found");
     };
-    let env = state.child_env(None).await;
+    let env = state.child_env(None, &[]).await;
     let val = crate::github::list_github_issues(
         std::path::Path::new(&wt.path),
         &state.prefix_dir,
@@ -849,7 +849,7 @@ async fn github_create_pr_handler(
     let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "worktree not found");
     };
-    let env = state.child_env(None).await;
+    let env = state.child_env(None, &[]).await;
     match crate::github::create_github_pr(
         std::path::Path::new(&wt.path),
         &state.prefix_dir,
@@ -2078,7 +2078,9 @@ async fn spawn_pty(
         state.data_dir.clone()
     };
 
-    let env = state.child_env(body.session_id.as_deref()).await;
+    let env = state
+        .child_env(body.session_id.as_deref(), terminal_secret_keys(trimmed_cmd))
+        .await;
     match state
         .pty
         .spawn(id, &cmd, &args, &cwd, &env, body.rows, body.cols)
