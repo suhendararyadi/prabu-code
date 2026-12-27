@@ -320,7 +320,7 @@ for line in sys.stdin:
             .json()
             .await
             .unwrap();
-        assert_eq!(info["version"], "1.2.0");
+        assert_eq!(info["version"], "1.2.1");
         assert!(info.get("default_project_base").is_some());
         assert!(info.get("sh_available").is_some());
         assert!(info.get("proot").is_none());
@@ -621,7 +621,7 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-77","is_erro
             .json()
             .await
             .unwrap();
-        assert_eq!(info["version"], "1.2.0");
+        assert_eq!(info["version"], "1.2.1");
         assert!(info.get("proot").is_none());
         assert!(info.get("claude_native").is_some());
         assert!(info.get("agy_native").is_some());
@@ -1329,10 +1329,10 @@ else:
         let tmp = tempfile::tempdir().unwrap();
         let web_dir = tmp.path().join("web");
         std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.2.0</html>").unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.2.1</html>").unwrap();
 
-        // Build valid web hot-OTA tar.gz bundle for v1.2.1
-        let new_html = b"<html>Prabu Web OTA v1.2.1</html>";
+        // Build valid web hot-OTA tar.gz bundle for v1.2.2
+        let new_html = b"<html>Prabu Web OTA v1.2.2</html>";
         let mut tar_gz = Vec::new();
         {
             let enc = GzEncoder::new(&mut tar_gz, Compression::default());
@@ -1346,7 +1346,7 @@ else:
         }
         let web_sha = hex::encode(Sha256::digest(&tar_gz));
 
-        let fake_apk = b"PK\x03\x04fake-prabu-apk-v1.2.2".to_vec();
+        let fake_apk = b"PK\x03\x04fake-prabu-apk-v1.2.3".to_vec();
         let apk_sha = hex::encode(Sha256::digest(&fake_apk));
 
         let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1358,16 +1358,16 @@ else:
             "published_at": "2026-12-27T00:00:00Z",
             "notes": "Hot-OTA UI polish",
             "web": {
-                "version": "1.2.1",
-                "bundle_url": "prabu-web-v1.2.1.tar.gz",
+                "version": "1.2.2",
+                "bundle_url": "prabu-web-v1.2.2.tar.gz",
                 "bundle_sha256": web_sha,
                 "bundle_size": tar_gz.len(),
-                "min_app_version": "1.2.0"
+                "min_app_version": "1.2.1"
             },
             "app": {
-                "version": "1.2.2",
+                "version": "1.2.3",
                 "version_code": 15,
-                "apk_url": format!("{mock_base}/PrabuCode-v1.2.2-arm64.apk"),
+                "apk_url": format!("{mock_base}/PrabuCode-v1.2.3-arm64.apk"),
                 "apk_sha256": apk_sha,
                 "apk_size": fake_apk.len()
             }
@@ -1377,7 +1377,7 @@ else:
             "schema_version": 1,
             "web": {
                 "version": "1.2.9",
-                "bundle_url": "prabu-web-v1.2.1.tar.gz",
+                "bundle_url": "prabu-web-v1.2.2.tar.gz",
                 "bundle_sha256": "0".repeat(64)
             }
         });
@@ -1393,11 +1393,11 @@ else:
                 let m = manifest_bad_sha.clone();
                 async move { AxJson(m) }
             }))
-            .route("/prabu-web-v1.2.1.tar.gz", get(move || {
+            .route("/prabu-web-v1.2.2.tar.gz", get(move || {
                 let b = tar_gz_c.clone();
                 async move { b }
             }))
-            .route("/PrabuCode-v1.2.2-arm64.apk", get(move || {
+            .route("/PrabuCode-v1.2.3-arm64.apk", get(move || {
                 let b = apk_c.clone();
                 async move { b }
             }));
@@ -1484,7 +1484,7 @@ else:
             .await
             .unwrap();
         assert_eq!(apply["ok"], true);
-        assert_eq!(apply["web_version"], "1.2.1");
+        assert_eq!(apply["web_version"], "1.2.2");
         let html_resp = http.get(format!("{daemon_url}/")).send().await.unwrap();
         assert_eq!(html_resp.status(), 200);
         let cc = html_resp
@@ -1493,7 +1493,7 @@ else:
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         assert!(cc.contains("no-cache"), "expected no-cache header, got: {cc}");
-        assert!(html_resp.text().await.unwrap().contains("Prabu Web OTA v1.2.1"));
+        assert!(html_resp.text().await.unwrap().contains("Prabu Web OTA v1.2.2"));
 
         // 4. Verify backup rollback reverts to original HTML
         let rb: serde_json::Value = http
@@ -1507,7 +1507,7 @@ else:
             .unwrap();
         assert_eq!(rb["ok"], true);
         let html_after_rb = http.get(format!("{daemon_url}/")).send().await.unwrap().text().await.unwrap();
-        assert!(html_after_rb.contains("Prabu v1.2.0"));
+        assert!(html_after_rb.contains("Prabu v1.2.1"));
 
         // 5. Re-check good manifest and download APK with verified SHA-256
         let _ = http
@@ -1525,9 +1525,9 @@ else:
             .json()
             .await
             .unwrap();
-        assert_eq!(dl["file_name"], "PrabuCode-v1.2.2-arm64.apk");
+        assert_eq!(dl["file_name"], "PrabuCode-v1.2.3-arm64.apk");
         assert_eq!(dl["sha256"], apk_sha);
-        assert!(tmp.path().join("data/updates/PrabuCode-v1.2.2-arm64.apk").is_file());
+        assert!(tmp.path().join("data/updates/PrabuCode-v1.2.3-arm64.apk").is_file());
 
         // 6. Verify SHA-256 mismatch is rejected
         let _ = http

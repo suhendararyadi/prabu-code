@@ -4,7 +4,7 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.1] - 2026-12-27
 
 ### Fixed
 - **`grep` and `find` in Claude Code Sessions**: Claude's built-in replacements failed with exit code 127 under the glibc loader, so agents could mistake a failed search for no results. The launcher now restores the commands installed in the prefix, without modifying the official binary, and existing installations are updated when the app starts.
