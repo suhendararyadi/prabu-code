@@ -20,6 +20,16 @@ mod tests {
     use serde_json::json;
     use std::process::Command;
 
+    async fn eventually(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
     #[tokio::test]
     async fn end_to_end_connected_sessions_handoff_board_and_auth() {
         let tmp = tempfile::tempdir().unwrap();
@@ -572,16 +582,6 @@ for line in sys.stdin:
                 .filter(|pid| unsafe { libc::kill(**pid, 0) } == 0)
                 .count()
         }
-        async fn eventually(what: &str, check: impl Fn() -> bool) {
-            for _ in 0..100 {
-                if check() {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            panic!("timed out waiting for {what}");
-        }
-
         let tmp = tempfile::tempdir().unwrap();
         let prefix = tmp.path().join("prefix");
         let repo = tmp.path().join("repo");
@@ -687,15 +687,7 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-1","is_error
         assert!(state.cancel_session(&sid));
         eventually("chat to stop", || state.active_turn_count() == 0).await;
         assert_eq!(alive(&pids(&chat_pids)), 0);
-        let mut attached = orchestrator::attach_session_tui(&state, &sid).await;
-        for _ in 0..20 {
-            if attached.is_ok() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            attached = orchestrator::attach_session_tui(&state, &sid).await;
-        }
-        attached.unwrap();
+        orchestrator::attach_session_tui(&state, &sid).await.unwrap();
         eventually("terminal process", || alive(&pids(&tui_pids)) == 1).await;
 
         // A new chat message closes the terminal before it resumes, and nothing restarts it.
@@ -1106,6 +1098,9 @@ for line in sys.stdin:
         let synced = db.get_session(target_id.clone()).await.unwrap().unwrap();
         assert_eq!(synced.model, "opencode/deepseek-v4");
 
+        // The terminal is refused until the turn started by the handoff has finished.
+        eventually("handoff turn to finish", || state.active_turn_count() == 0).await;
+
         // 3. First attach-tui spawns mock opencode with --session ses_abc123
         let attach1: serde_json::Value = http
             .post(format!("{daemon_url}/api/sessions/{target_id}/attach-tui"))
@@ -1116,7 +1111,7 @@ for line in sys.stdin:
             .json()
             .await
             .unwrap();
-        assert_eq!(attach1["reused"], false);
+        assert_eq!(attach1["reused"], false, "{attach1}");
         let pty_id = attach1["id"].as_str().unwrap().to_string();
 
         // Second attach-tui reuses the live PTY
@@ -1132,14 +1127,11 @@ for line in sys.stdin:
         assert_eq!(attach2["reused"], true);
         assert_eq!(attach2["id"], pty_id);
 
-        // Give mock opencode a moment to print its args to PTY
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        let snap = state.pty.snapshot(&pty_id).unwrap();
-        let out = String::from_utf8_lossy(&snap);
-        assert!(
-            out.contains("OC_ARGS:--session ses_abc123"),
-            "expected mock opencode to receive --session ses_abc123, got: {out:?}"
-        );
+        eventually("mock opencode to receive --session ses_abc123", || {
+            let snap = state.pty.snapshot(&pty_id).unwrap();
+            String::from_utf8_lossy(&snap).contains("OC_ARGS:--session ses_abc123")
+        })
+        .await;
 
         // Wait for mock opencode to exit, then verify attach-tui respawns instead of reusing dead PTY
         let mut exited = false;

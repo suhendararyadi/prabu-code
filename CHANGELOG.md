@@ -4,7 +4,7 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.3] - 2026-12-27
 
 ### Security
 - **Limited Tokens for Agents**: agents and terminals received the daemon's master token, which could also approve their own requests, delete sessions and replace saved API keys. Each session now gets its own token that only opens the `prabu_*` tools and `prabu-open-url`, and that stops working when the session is deleted or the app restarts.
@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - **Terminal Says Why It Closed**: when chat takes over an agent, or refuses to open its terminal, the Terminal tab now explains it instead of showing `code ?`.
+- **Terminal Right After a Turn**: opening the Terminal tab at the moment a turn finished could be refused as still working. It now waits briefly for the agent to exit.
+- **Terminals That Never Ended**: a process started at the same moment could inherit another terminal's descriptors, leaving that terminal shown as live after its program had exited.
 - **Handoffs Carry Context**: a short instruction such as "continue" was copied into the goal, summary and next steps, leaving the next agent without context. Handoffs now include the original request, the latest user messages, the previous agent's last reply, and files changed by any engine, and point to `prabu_session_read` for the rest.
 - **Untouched Board Templates**: `PLAN.md`, `DECISIONS.md` and `BOARD.md` are no longer sent to agents until someone edits them.
 - **Crash on Long Non-ASCII Text**: shortening a diff, board document or file could panic when the cut fell inside a character such as `—`.

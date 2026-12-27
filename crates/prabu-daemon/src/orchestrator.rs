@@ -856,9 +856,9 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
     let _run = if is_agent_tui {
         let guard = state
             .runs
-            .lock_for(&session.id)
-            .try_lock_owned()
-            .map_err(|_| anyhow!(AGENT_BUSY_IN_CHAT))?;
+            .lock_for_terminal(&session.id)
+            .await
+            .ok_or_else(|| anyhow!(AGENT_BUSY_IN_CHAT))?;
         state.close_agent_tuis(&session.id);
         Some(guard)
     } else {

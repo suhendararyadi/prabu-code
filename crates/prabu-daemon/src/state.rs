@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{broadcast, oneshot, watch, RwLock};
+use std::time::Duration;
+use tokio::sync::{broadcast, oneshot, watch, OwnedMutexGuard, RwLock};
 
 pub const KNOWN_SECRET_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -124,6 +125,17 @@ impl SessionRuns {
     }
 
     /// Lock held for as long as an agent process may be running for the session.
+    /// Lock for opening the session's agent in a terminal, or `None` while chat is using it.
+    /// A finished turn is reported just before its lock is released, so wait that out.
+    pub async fn lock_for_terminal(&self, session_id: &str) -> Option<OwnedMutexGuard<()>> {
+        if self.turns.lock().unwrap().contains_key(session_id) {
+            return None;
+        }
+        tokio::time::timeout(Duration::from_secs(2), self.lock_for(session_id).lock_owned())
+            .await
+            .ok()
+    }
+
     pub fn lock_for(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks
             .lock()
