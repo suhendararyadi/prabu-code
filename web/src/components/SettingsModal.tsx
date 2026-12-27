@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Download,
   Package,
@@ -10,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  AgentKind,
   api,
   BridgeConfig,
   DaemonInfo,
@@ -19,6 +22,7 @@ import {
   NativeAgyStatus,
   NativeClaudeStatus,
   NativeCodexStatus,
+  NativeEngineStatus,
   OtaCheckResult,
   OtaProgressEvent,
   OtaStatus,
@@ -28,6 +32,7 @@ import {
   saveHostSecret,
   ThemePreference,
 } from "../api/client";
+import { FLAGSHIP_ENGINE_IDS } from "../api/engines";
 
 export type SettingsTab = "engines" | "packages" | "system";
 
@@ -44,6 +49,8 @@ interface SettingsModalProps {
   onStartOpenCodeSession: () => Promise<void>;
   onStartAgySession: () => Promise<void>;
   onStartCodexSession: () => Promise<void>;
+  onStartEngineSession: (kind: AgentKind) => Promise<void>;
+  onOpenEngineTerminal: (kind: AgentKind) => Promise<void>;
   otaStatus: OtaStatus | null;
   otaCheck: OtaCheckResult | null;
   otaProgress: OtaProgressEvent | null;
@@ -52,12 +59,21 @@ interface SettingsModalProps {
   onOtaNotify: (msg: string) => void;
 }
 
-const SECRET_FIELDS = [
+const PRIMARY_SECRET_FIELDS = [
   { key: "ANTHROPIC_API_KEY", label: "Anthropic", desc: "Claude API key" },
-  { key: "GEMINI_API_KEY", label: "Google Gemini", desc: "Gemini API key (used by Direct LLM and AGY)" },
+  { key: "GEMINI_API_KEY", label: "Google Gemini", desc: "Gemini API key (Direct LLM & AGY)" },
   { key: "OPENAI_API_KEY", label: "OpenAI", desc: "OpenAI API key" },
   { key: "OPENROUTER_API_KEY", label: "OpenRouter", desc: "Multi-provider API key" },
   { key: "OLLAMA_HOST", label: "Ollama", desc: "e.g. http://127.0.0.1:11434" },
+];
+
+const EXTRA_SECRET_FIELDS = [
+  { key: "KILOCODE_API_KEY", label: "Kilo Code", desc: "Kilo Code API key" },
+  { key: "DASHSCOPE_API_KEY", label: "DashScope (Qwen)", desc: "Qwen Code / Alibaba Model Studio key" },
+  { key: "MOONSHOT_API_KEY", label: "Moonshot (Kimi)", desc: "Kimi Code / Moonshot Open Platform key" },
+  { key: "MINIMAX_API_KEY", label: "MiniMax", desc: "MiniMax Code API key" },
+  { key: "DEEPSEEK_API_KEY", label: "DeepSeek", desc: "DeepSeek API key (dsh)" },
+  { key: "ZHIPU_API_KEY", label: "Zhipu AI (ZCode)", desc: "GLM / ZCode API key" },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -73,6 +89,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onStartOpenCodeSession,
   onStartAgySession,
   onStartCodexSession,
+  onStartEngineSession,
+  onOpenEngineTerminal,
   otaStatus,
   otaCheck,
   otaProgress,
@@ -85,6 +103,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [claudeStatus, setClaudeStatus] = useState<NativeClaudeStatus | null>(null);
   const [agyStatus, setAgyStatus] = useState<NativeAgyStatus | null>(null);
   const [codexStatus, setCodexStatus] = useState<NativeCodexStatus | null>(null);
+  const [enginesList, setEnginesList] = useState<NativeEngineStatus[]>([]);
+  const [engineFilter, setEngineFilter] = useState<"all" | "installed" | "not_installed">("all");
+  const [showMoreKeys, setShowMoreKeys] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [secretsStatus, setSecretsStatus] = useState<
@@ -237,7 +258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const loadAll = async () => {
     try {
-      const [i, sec, cat, br, set, cn, ag, cx] = await Promise.all([
+      const [i, sec, cat, br, set, cn, ag, cx, engs] = await Promise.all([
         api.getInfo(),
         api.getSecrets(),
         api.pkgCatalog(),
@@ -246,6 +267,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         api.getNativeClaudeStatus(),
         api.getNativeAgyStatus(),
         api.getNativeCodexStatus(),
+        api.getEnginesStatus(),
       ]);
       setInfo(i);
       setSecretsStatus(sec);
@@ -256,6 +278,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setClaudeStatus(cn);
       setAgyStatus(ag);
       setCodexStatus(cx);
+      setEnginesList(engs);
     } catch {
       // ignore transient refresh failure
     }
@@ -263,16 +286,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const refreshEngineStatuses = async () => {
     try {
-      const [i, cn, ag, cx] = await Promise.all([
+      const [i, cn, ag, cx, engs] = await Promise.all([
         api.getInfo(),
         api.getNativeClaudeStatus(),
         api.getNativeAgyStatus(),
         api.getNativeCodexStatus(),
+        api.getEnginesStatus(),
       ]);
       setInfo(i);
       setClaudeStatus(cn);
       setAgyStatus(ag);
       setCodexStatus(cx);
+      setEnginesList(engs);
     } catch (e: unknown) {
       setPkgMsg(e instanceof Error ? e.message : "Failed to refresh engine status");
     }
@@ -309,6 +334,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await api.installNativeCodex();
     } catch (e: unknown) {
       setPkgMsg(e instanceof Error ? e.message : "Download failed");
+    }
+  };
+
+  const handleInstallEngine = async (eng: NativeEngineStatus) => {
+    onClearPkgLogs();
+    setPkgMsg(`Installing ${eng.name}…`);
+    try {
+      await api.installEngine(eng.id);
+    } catch (e: unknown) {
+      setPkgMsg(e instanceof Error ? e.message : `Failed installing ${eng.name}`);
     }
   };
 
@@ -466,10 +501,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-body settings-scroll">
-          {tab === "engines" && (
+          {tab === "engines" && (() => {
+            const matchesFilter = (installedFlag: boolean) =>
+              engineFilter === "all" ||
+              (engineFilter === "installed" && installedFlag) ||
+              (engineFilter === "not_installed" && !installedFlag);
+            const totalEngines = enginesList.length || 12;
+            const installedCount = enginesList.length
+              ? enginesList.filter((e) => e.installed).length
+              : Number(!!claudeStatus?.claude_installed) +
+                Number(!!info?.opencode_available) +
+                Number(!!agyStatus?.installed) +
+                Number(!!codexStatus?.installed);
+            const extraEngines = enginesList.filter((e) => !FLAGSHIP_ENGINE_IDS.has(e.id));
+            const visibleExtraEngines = extraEngines.filter((e) => matchesFilter(e.installed));
+            const configuredExtraCount = EXTRA_SECRET_FIELDS.filter(
+              (f) => secretsStatus[f.key]?.configured
+            ).length;
+
+            const renderSecretRow = (f: { key: string; label: string; desc: string }) => {
+              const st = secretsStatus[f.key];
+              return (
+                <div key={f.key} className="provider-row">
+                  <div className="provider-meta">
+                    <div className="provider-title-line">
+                      <span className="provider-name">{f.label}</span>
+                      <span className={`status-pill ${st?.configured ? "ok" : ""}`}>
+                        {st?.configured ? `Configured (${st.hint})` : "Not set"}
+                      </span>
+                    </div>
+                    <span className="provider-desc">{f.desc}</span>
+                  </div>
+                  <div className="secret-input-row">
+                    <input
+                      type={f.key === "OLLAMA_HOST" ? "text" : "password"}
+                      placeholder={`Paste ${f.key}…`}
+                      value={secretDrafts[f.key] || ""}
+                      onChange={(e) =>
+                        setSecretDrafts((d) => ({ ...d, [f.key]: e.target.value }))
+                      }
+                    />
+                    <button
+                      className="btn-sm btn-primary"
+                      onClick={() => saveSecretKey(f.key)}
+                      disabled={!secretDrafts[f.key]?.trim()}
+                    >
+                      Save
+                    </button>
+                    {st?.configured && (
+                      <button
+                        className="icon-btn"
+                        onClick={() => clearSecretKey(f.key)}
+                        title={`Remove ${f.key}`}
+                        aria-label={`Remove ${f.key}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            };
+
+            return (
             <div className="settings-stack">
               <div className="section-split-head">
-                <span>Native CLI Engines</span>
+                <span>Native CLI Engines ({totalEngines})</span>
                 <button
                   className="text-btn"
                   type="button"
@@ -480,9 +577,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
+              <div className="engine-filter-row" role="tablist" aria-label="Filter engines">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={engineFilter === "all"}
+                  className={`engine-filter-pill ${engineFilter === "all" ? "active" : ""}`}
+                  onClick={() => setEngineFilter("all")}
+                >
+                  All ({totalEngines})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={engineFilter === "installed"}
+                  className={`engine-filter-pill ${engineFilter === "installed" ? "active" : ""}`}
+                  onClick={() => setEngineFilter("installed")}
+                >
+                  Installed ({installedCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={engineFilter === "not_installed"}
+                  className={`engine-filter-pill ${engineFilter === "not_installed" ? "active" : ""}`}
+                  onClick={() => setEngineFilter("not_installed")}
+                >
+                  Not installed ({Math.max(0, totalEngines - installedCount)})
+                </button>
+              </div>
+
               {pkgMsg && <div className="inspector-banner">{pkgMsg}</div>}
 
               {/* 1. Claude Code */}
+              {matchesFilter(!!claudeStatus?.claude_installed) && (
               <div className="engine-card">
                 <div className="engine-card-head">
                   <div>
@@ -555,8 +683,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Run <code>claude</code> in Term to sign in. OAuth credentials in <code>~/.claude/</code> take precedence over API keys.
                 </div>
               </div>
+              )}
 
               {/* 2. OpenCode */}
+              {matchesFilter(!!info?.opencode_available) && (
               <div className="engine-card">
                 <div className="engine-card-head">
                   <div>
@@ -590,8 +720,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Runs OpenCode ACP v1 and TUI with free promo models or API keys below.
                 </div>
               </div>
+              )}
 
               {/* 3. AGY CLI */}
+              {matchesFilter(!!agyStatus?.installed) && (
               <div className="engine-card">
                 <div className="engine-card-head">
                   <div>
@@ -630,8 +762,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Run <code>agy login</code> in Term, or configure <code>GEMINI_API_KEY</code> below.
                 </div>
               </div>
+              )}
 
               {/* 4. Codex CLI */}
+              {matchesFilter(!!codexStatus?.installed) && (
               <div className="engine-card">
                 <div className="engine-card-head">
                   <div>
@@ -670,6 +804,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Run <code>codex login</code> in Term, or configure <code>OPENAI_API_KEY</code> below.
                 </div>
               </div>
+              )}
+
+              {/* 5-12. Additional Native CLI Engines */}
+              {visibleExtraEngines.map((eng) => (
+                <div key={eng.id} className="engine-card">
+                  <div className="engine-card-head">
+                    <div>
+                      <div className="engine-card-title">{eng.name}</div>
+                      <div className="engine-card-sub">{eng.tagline}</div>
+                    </div>
+                    <span className={`status-pill ${eng.installed ? "ok" : ""}`}>
+                      {eng.installed ? (eng.version ? `v${eng.version}` : "Installed") : "Not installed"}
+                    </span>
+                  </div>
+                  <div className="status-pill-row engine-card-meta-row">
+                    <span className="status-pill">{eng.protocol}</span>
+                    <span className={`status-pill ${eng.prereqs_ready ? "ok" : ""}`}>
+                      {eng.prereq_label}
+                    </span>
+                  </div>
+                  {eng.sha256 && (
+                    <div className="sha-row mono">
+                      SHA-256: {eng.sha256.slice(0, 24)}…
+                    </div>
+                  )}
+                  <div className="engine-actions">
+                    <button
+                      type="button"
+                      className={`btn-sm ${eng.installed ? "btn-secondary" : "btn-primary"}`}
+                      onClick={() => handleInstallEngine(eng)}
+                    >
+                      <Download size={12} /> {eng.installed ? "Update" : "Install"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-sm btn-secondary"
+                      disabled={busy || !eng.installed}
+                      onClick={() => runSessionStarter(() => onStartEngineSession(eng.agent_kind))}
+                    >
+                      <TerminalSquare size={12} /> New Session
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-sm btn-secondary"
+                      disabled={busy || !eng.installed}
+                      onClick={() => runSessionStarter(() => onOpenEngineTerminal(eng.agent_kind))}
+                    >
+                      Terminal
+                    </button>
+                  </div>
+                  <div className="engine-note">{eng.auth_hint}</div>
+                </div>
+              ))}
 
               {pkgLogs.length > 0 && (
                 <pre className="pkg-log-box">{pkgLogs.join("\n")}</pre>
@@ -685,49 +872,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {secretErr && <div className="error-banner">{secretErr}</div>}
 
               <div className="settings-group">
-                {SECRET_FIELDS.map((f) => {
-                  const st = secretsStatus[f.key];
-                  return (
-                    <div key={f.key} className="provider-row">
-                      <div className="provider-meta">
-                        <div className="provider-title-line">
-                          <span className="provider-name">{f.label}</span>
-                          <span className={`status-pill ${st?.configured ? "ok" : ""}`}>
-                            {st?.configured ? `Configured (${st.hint})` : "Not set"}
-                          </span>
-                        </div>
-                        <span className="provider-desc">{f.desc}</span>
-                      </div>
-                      <div className="secret-input-row">
-                        <input
-                          type={f.key === "OLLAMA_HOST" ? "text" : "password"}
-                          placeholder={`Paste ${f.key}…`}
-                          value={secretDrafts[f.key] || ""}
-                          onChange={(e) =>
-                            setSecretDrafts((d) => ({ ...d, [f.key]: e.target.value }))
-                          }
-                        />
-                        <button
-                          className="btn-sm btn-primary"
-                          onClick={() => saveSecretKey(f.key)}
-                          disabled={!secretDrafts[f.key]?.trim()}
-                        >
-                          Save
-                        </button>
-                        {st?.configured && (
-                          <button
-                            className="icon-btn"
-                            onClick={() => clearSecretKey(f.key)}
-                            title={`Remove ${f.key}`}
-                            aria-label={`Remove ${f.key}`}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                {PRIMARY_SECRET_FIELDS.map(renderSecretRow)}
+                <button
+                  type="button"
+                  className="more-keys-toggle"
+                  onClick={() => setShowMoreKeys((v) => !v)}
+                >
+                  {showMoreKeys ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  <span>
+                    More engine API keys ({EXTRA_SECRET_FIELDS.length}
+                    {configuredExtraCount > 0 ? ` · ${configuredExtraCount} set` : ""})
+                  </span>
+                </button>
+                {showMoreKeys && EXTRA_SECRET_FIELDS.map(renderSecretRow)}
               </div>
 
               <div className="section-split-head">
@@ -844,7 +1001,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </form>
               )}
             </div>
-          )}
+          ); })()}
 
           {tab === "packages" && (
             <div className="settings-stack">
@@ -940,9 +1097,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <div className="engine-card-title">Updates</div>
                     <div className="engine-card-sub">
-                      App v{otaStatus?.app_version || info?.version || "1.0.0"} (build{" "}
-                      {otaStatus?.version_code ?? info?.version_code ?? 11}) · Web UI v
-                      {otaStatus?.web_version || info?.web_version || info?.version || "1.0.0"}
+                      App v{otaStatus?.app_version || info?.version || "1.1.0"} (build{" "}
+                      {otaStatus?.version_code ?? info?.version_code ?? 12}) · Web UI v
+                      {otaStatus?.web_version || info?.web_version || info?.version || "1.1.0"}
                       {otaStatus?.web_is_ota ? " (OTA)" : ""}
                     </div>
                   </div>

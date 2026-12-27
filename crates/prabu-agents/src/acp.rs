@@ -12,6 +12,57 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{watch, Mutex};
 
+fn default_acp_command_for_provider(provider: &str) -> &'static str {
+    match provider.to_ascii_lowercase().as_str() {
+        "agy" | "antigravity" => "agy acp",
+        "kilo" | "kilocode" => "kilo acp",
+        "qwen" => "qwen --acp",
+        "kimi" => "kimi acp",
+        "minimax" | "mcode" => "mcode acp",
+        "deepseek" | "dsh" => "dsh --profile acp",
+        "openclaw" => "openclaw acp",
+        "hermes" => "hermes acp",
+        _ => "opencode acp",
+    }
+}
+
+fn is_known_auth_hint_provider(provider: &str) -> bool {
+    matches!(
+        provider.to_ascii_lowercase().as_str(),
+        "agy" | "antigravity" | "kilo" | "kilocode" | "qwen" | "kimi" | "minimax" | "mcode" | "deepseek" | "dsh" | "openclaw" | "hermes"
+    )
+}
+
+fn format_acp_auth_hint(provider: &str, message: &str) -> String {
+    match provider.to_ascii_lowercase().as_str() {
+        "agy" | "antigravity" => format!(
+            "AGY CLI authentication required (-32000): {message}. Open Terminal and run 'agy login' (or configure GEMINI_API_KEY in Settings -> Engines)."
+        ),
+        "kilo" | "kilocode" => format!(
+            "Kilo Code authentication required (-32000): {message}. Open Terminal and run 'kilo' to sign in (or configure KILOCODE_API_KEY in Settings -> Engines)."
+        ),
+        "qwen" => format!(
+            "Qwen Code authentication required (-32000): {message}. Open Terminal and run 'qwen' -> /auth (or configure DASHSCOPE_API_KEY in Settings -> Engines)."
+        ),
+        "kimi" => format!(
+            "Kimi Code authentication required (-32000): {message}. Open Terminal and run 'kimi' -> /login (or configure MOONSHOT_API_KEY in Settings -> Engines)."
+        ),
+        "minimax" | "mcode" => format!(
+            "MiniMax Code authentication required (-32000): {message}. Open Terminal and run 'mcode' to sign in (or configure MINIMAX_API_KEY in Settings -> Engines)."
+        ),
+        "deepseek" | "dsh" => format!(
+            "DeepSeek Harness authentication required (-32000): {message}. Open Terminal to configure dsh auth (or configure DEEPSEEK_API_KEY in Settings -> Engines)."
+        ),
+        "openclaw" => format!(
+            "OpenClaw authentication required (-32000): {message}. Open Terminal and check 'openclaw gateway' / provider keys in Settings -> Engines."
+        ),
+        "hermes" => format!(
+            "Hermes Agent authentication required (-32000): {message}. Open Terminal and run 'hermes' to configure providers or login."
+        ),
+        _ => format!("ACP authentication required (-32000): {message}."),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AcpOptionChoice {
     pub value: String,
@@ -213,7 +264,7 @@ impl AcpManager {
                     Err(anyhow!(msg))
                 }
                 Err(RpcError::JsonRpc { code: -32000, message })
-                    if req.provider.eq_ignore_ascii_case("agy")
+                    if is_known_auth_hint_provider(&req.provider)
                         || req
                             .command
                             .as_deref()
@@ -226,9 +277,7 @@ impl AcpManager {
                             })
                             .unwrap_or(false) =>
                 {
-                    Err(anyhow!(
-                        "AGY CLI authentication required (-32000): {message}. Open Term and run 'agy login' (or configure GEMINI_API_KEY in Settings -> Providers)."
-                    ))
+                    Err(anyhow!("{}", format_acp_auth_hint(&req.provider, &message)))
                 }
                 Err(RpcError::JsonRpc { message, .. }) => Err(anyhow!("ACP error: {message}")),
             }
@@ -264,11 +313,7 @@ impl AcpManager {
         mut cancel: watch::Receiver<bool>,
     ) -> Result<Arc<Mutex<AcpConnection>>> {
         let default_cmd = if req.command.as_deref().unwrap_or("").trim().is_empty() {
-            if req.provider == "agy" {
-                "agy acp".to_string()
-            } else {
-                "opencode acp".to_string()
-            }
+            default_acp_command_for_provider(&req.provider).to_string()
         } else {
             req.command.clone().unwrap_or_default()
         };
@@ -503,9 +548,9 @@ impl AcpManager {
                 RpcError::JsonRpc {
                     code: -32000,
                     message,
-                } if is_agy => anyhow!(
-                    "AGY CLI authentication required (-32000): {message}. Open Term and run 'agy login' (or configure GEMINI_API_KEY in Settings -> Providers)."
-                ),
+                } if is_agy || is_known_auth_hint_provider(&req.provider) => {
+                    anyhow!("{}", format_acp_auth_hint(&req.provider, &message))
+                }
                 other => anyhow!("{other}"),
             })?;
 

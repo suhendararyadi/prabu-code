@@ -14,6 +14,12 @@ pub const KNOWN_SECRET_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
     "OPENROUTER_API_KEY",
     "OLLAMA_HOST",
+    "DEEPSEEK_API_KEY",
+    "MOONSHOT_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "MINIMAX_API_KEY",
+    "ZHIPU_API_KEY",
+    "KILOCODE_API_KEY",
 ];
 
 #[derive(Debug, Clone, Serialize)]

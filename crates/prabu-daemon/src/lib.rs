@@ -318,7 +318,7 @@ for line in sys.stdin:
             .json()
             .await
             .unwrap();
-        assert_eq!(info["version"], "1.0.0");
+        assert_eq!(info["version"], "1.1.0");
         assert!(info.get("default_project_base").is_some());
         assert!(info.get("sh_available").is_some());
         assert!(info.get("proot").is_none());
@@ -466,7 +466,7 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-77","is_erro
             .json()
             .await
             .unwrap();
-        assert_eq!(info["version"], "1.0.0");
+        assert_eq!(info["version"], "1.1.0");
         assert!(info.get("proot").is_none());
         assert!(info.get("claude_native").is_some());
         assert!(info.get("agy_native").is_some());
@@ -1174,10 +1174,10 @@ else:
         let tmp = tempfile::tempdir().unwrap();
         let web_dir = tmp.path().join("web");
         std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.0.0</html>").unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.1.0</html>").unwrap();
 
-        // Build valid web hot-OTA tar.gz bundle for v1.0.1
-        let new_html = b"<html>Prabu Web OTA v1.0.1</html>";
+        // Build valid web hot-OTA tar.gz bundle for v1.1.1
+        let new_html = b"<html>Prabu Web OTA v1.1.1</html>";
         let mut tar_gz = Vec::new();
         {
             let enc = GzEncoder::new(&mut tar_gz, Compression::default());
@@ -1191,7 +1191,7 @@ else:
         }
         let web_sha = hex::encode(Sha256::digest(&tar_gz));
 
-        let fake_apk = b"PK\x03\x04fake-prabu-apk-v1.0.2".to_vec();
+        let fake_apk = b"PK\x03\x04fake-prabu-apk-v1.1.2".to_vec();
         let apk_sha = hex::encode(Sha256::digest(&fake_apk));
 
         let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1203,16 +1203,16 @@ else:
             "published_at": "2026-12-27T00:00:00Z",
             "notes": "Hot-OTA UI polish",
             "web": {
-                "version": "1.0.1",
-                "bundle_url": "prabu-web-v1.0.1.tar.gz",
+                "version": "1.1.1",
+                "bundle_url": "prabu-web-v1.1.1.tar.gz",
                 "bundle_sha256": web_sha,
                 "bundle_size": tar_gz.len(),
-                "min_app_version": "1.0.0"
+                "min_app_version": "1.1.0"
             },
             "app": {
-                "version": "1.0.2",
-                "version_code": 12,
-                "apk_url": format!("{mock_base}/PrabuCode-v1.0.2-arm64.apk"),
+                "version": "1.1.2",
+                "version_code": 13,
+                "apk_url": format!("{mock_base}/PrabuCode-v1.1.2-arm64.apk"),
                 "apk_sha256": apk_sha,
                 "apk_size": fake_apk.len()
             }
@@ -1221,8 +1221,8 @@ else:
         let manifest_bad_sha = json!({
             "schema_version": 1,
             "web": {
-                "version": "1.0.9",
-                "bundle_url": "prabu-web-v1.0.1.tar.gz",
+                "version": "1.1.9",
+                "bundle_url": "prabu-web-v1.1.1.tar.gz",
                 "bundle_sha256": "0".repeat(64)
             }
         });
@@ -1238,11 +1238,11 @@ else:
                 let m = manifest_bad_sha.clone();
                 async move { AxJson(m) }
             }))
-            .route("/prabu-web-v1.0.1.tar.gz", get(move || {
+            .route("/prabu-web-v1.1.1.tar.gz", get(move || {
                 let b = tar_gz_c.clone();
                 async move { b }
             }))
-            .route("/PrabuCode-v1.0.2-arm64.apk", get(move || {
+            .route("/PrabuCode-v1.1.2-arm64.apk", get(move || {
                 let b = apk_c.clone();
                 async move { b }
             }));
@@ -1329,7 +1329,7 @@ else:
             .await
             .unwrap();
         assert_eq!(apply["ok"], true);
-        assert_eq!(apply["web_version"], "1.0.1");
+        assert_eq!(apply["web_version"], "1.1.1");
         let html_resp = http.get(format!("{daemon_url}/")).send().await.unwrap();
         assert_eq!(html_resp.status(), 200);
         let cc = html_resp
@@ -1338,7 +1338,7 @@ else:
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         assert!(cc.contains("no-cache"), "expected no-cache header, got: {cc}");
-        assert!(html_resp.text().await.unwrap().contains("Prabu Web OTA v1.0.1"));
+        assert!(html_resp.text().await.unwrap().contains("Prabu Web OTA v1.1.1"));
 
         // 4. Verify backup rollback reverts to original HTML
         let rb: serde_json::Value = http
@@ -1352,7 +1352,7 @@ else:
             .unwrap();
         assert_eq!(rb["ok"], true);
         let html_after_rb = http.get(format!("{daemon_url}/")).send().await.unwrap().text().await.unwrap();
-        assert!(html_after_rb.contains("Prabu v1.0.0"));
+        assert!(html_after_rb.contains("Prabu v1.1.0"));
 
         // 5. Re-check good manifest and download APK with verified SHA-256
         let _ = http
@@ -1370,9 +1370,9 @@ else:
             .json()
             .await
             .unwrap();
-        assert_eq!(dl["file_name"], "PrabuCode-v1.0.2-arm64.apk");
+        assert_eq!(dl["file_name"], "PrabuCode-v1.1.2-arm64.apk");
         assert_eq!(dl["sha256"], apk_sha);
-        assert!(tmp.path().join("data/updates/PrabuCode-v1.0.2-arm64.apk").is_file());
+        assert!(tmp.path().join("data/updates/PrabuCode-v1.1.2-arm64.apk").is_file());
 
         // 6. Verify SHA-256 mismatch is rejected
         let _ = http
@@ -1392,5 +1392,239 @@ else:
 
         server.abort();
         mock_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn engines_status_lists_12_engines_and_runs_zcode_and_kilo_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<html></html>").unwrap();
+
+        let mock_zcode = tmp.path().join("mock-zcode");
+        std::fs::write(
+            &mock_zcode,
+            r#"#!/bin/sh
+echo '{"type":"model.streaming","text":"ZCode OK: '"$*"'"}'
+echo '{"type":"result","response":"dup","sessionId":"zc-int-42","eventCount":1}'
+"#,
+        )
+        .unwrap();
+        let mock_kilo = tmp.path().join("mock-kilo-acp");
+        std::fs::write(
+            &mock_kilo,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"agentInfo":{"name":"kilo-mock","version":"1.0"},"agentCapabilities":{}}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/new":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"kl-int-77"}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/prompt":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"kl-int-77","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Kilo ACP OK"}}}}) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}) + "\n")
+        sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mock_zcode, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&mock_kilo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let db = DbHandle::open_in_memory().unwrap();
+        let tok = "f".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon_url = format!("http://127.0.0.1:{port}");
+        let state = AppState::new(
+            db,
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            tmp.path().join("prefix"),
+            web_dir,
+            *b"com.prb.cc",
+            daemon_url.clone(),
+            None,
+            3,
+        );
+        let app = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = reqwest::Client::new();
+        let engines: serde_json::Value = http
+            .get(format!("{daemon_url}/api/engines/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(engines.as_array().unwrap().len(), 12);
+
+        let info: serde_json::Value = http
+            .get(format!("{daemon_url}/api/info"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(info["engines"].as_array().unwrap().len(), 12);
+
+        let bad_install = http
+            .post(format!("{daemon_url}/api/engines/unknown-xyz/install"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_install.status(), 400);
+
+        let proj: serde_json::Value = http
+            .post(format!("{daemon_url}/api/projects"))
+            .bearer_auth(&tok)
+            .json(&json!({ "name": "engtest", "root_path": proj_dir.to_string_lossy(), "init_git": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let pid = proj["project"]["id"].as_str().unwrap().to_string();
+
+        // ZCode session
+        let zc: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "project_id": pid,
+                "title": "ZCode test",
+                "agent_kind": "zcode_cli",
+                "command": mock_zcode.to_string_lossy(),
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let zc_id = zc["id"].as_str().unwrap().to_string();
+        assert_eq!(zc["provider"], "zcode");
+        let _ = http
+            .post(format!("{daemon_url}/api/sessions/{zc_id}/turns"))
+            .bearer_auth(&tok)
+            .json(&json!({ "prompt": "hello zcode" }))
+            .send()
+            .await
+            .unwrap();
+        for _ in 0..40 {
+            let evs: serde_json::Value = http
+                .get(format!("{daemon_url}/api/sessions/{zc_id}/events"))
+                .bearer_auth(&tok)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if evs.as_array().unwrap().iter().any(|e| {
+                e["payload"]["type"] == "assistant_message"
+                    && e["payload"]["text"].as_str().unwrap_or("").contains("ZCode OK")
+            }) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            state.db.get_setting(format!("zcode_sid:{zc_id}")).await.unwrap().as_deref(),
+            Some("zc-int-42")
+        );
+
+        // Kilo ACP session
+        let kl: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions"))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "project_id": pid,
+                "title": "Kilo test",
+                "agent_kind": "kilo_cli",
+                "command": format!("python3 {}", mock_kilo.display()),
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let kl_id = kl["id"].as_str().unwrap().to_string();
+        assert_eq!(kl["provider"], "kilo");
+        let _ = http
+            .post(format!("{daemon_url}/api/sessions/{kl_id}/turns"))
+            .bearer_auth(&tok)
+            .json(&json!({ "prompt": "hello kilo" }))
+            .send()
+            .await
+            .unwrap();
+        let mut saw_kilo = false;
+        for _ in 0..40 {
+            let evs: serde_json::Value = http
+                .get(format!("{daemon_url}/api/sessions/{kl_id}/events"))
+                .bearer_auth(&tok)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if evs.as_array().unwrap().iter().any(|e| {
+                e["payload"]["type"] == "assistant_message"
+                    && e["payload"]["text"].as_str().unwrap_or("").contains("Kilo ACP OK")
+            }) {
+                saw_kilo = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(saw_kilo, "expected Kilo ACP assistant_message");
+        assert_eq!(
+            state.db.get_setting(format!("kilo_sid:{kl_id}")).await.unwrap().as_deref(),
+            Some("kl-int-77")
+        );
+
+        // Attach TUI on both sessions
+        let zc_tui = http
+            .post(format!("{daemon_url}/api/sessions/{zc_id}/attach-tui"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(zc_tui.status(), 200);
+        let kl_tui = http
+            .post(format!("{daemon_url}/api/sessions/{kl_id}/attach-tui"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(kl_tui.status(), 200);
+
+        server.abort();
     }
 }

@@ -112,6 +112,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/agy-native/install", post(install_agy_native))
         .route("/api/codex-native/status", get(get_codex_native_status))
         .route("/api/codex-native/install", post(install_codex_native))
+        .route("/api/engines/status", get(get_engines_status))
+        .route("/api/engines/:id/install", post(install_engine_handler))
         .route("/api/host/open-url", post(host_open_url))
         // Secrets & Settings
         .route("/api/secrets", get(get_secrets_status).post(update_secrets))
@@ -214,6 +216,7 @@ async fn get_info(
         "claude_native": prabu_box::inspect_native_claude_status(&state.prefix_dir),
         "agy_native": prabu_box::inspect_native_agy_status(&state.prefix_dir),
         "codex_native": prabu_box::inspect_native_codex_status(&state.prefix_dir),
+        "engines": prabu_box::inspect_all_native_engines(&state.prefix_dir),
         "max_workers": max_workers,
         "secrets": state.secrets_status().await,
     }))
@@ -731,10 +734,17 @@ async fn create_session(
         } else {
             body.title.trim().to_string()
         },
-        agent_kind: kind,
-        provider: body.provider,
+        agent_kind: kind.clone(),
+        provider: if body.provider.trim().is_empty() {
+            kind.default_provider().to_string()
+        } else {
+            body.provider
+        },
         model: body.model,
-        command: body.command,
+        command: body
+            .command
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| kind.default_command().map(String::from)),
         status: SessionStatus::Idle,
         unread: false,
         auto_approve: body.auto_approve,
@@ -1695,6 +1705,75 @@ async fn install_codex_native(
                 state_c.emit(WsBroadcast::PkgLog {
                     job_id: job_id_c,
                     line: format!("Codex CLI download failed: {e:#}"),
+                    done: true,
+                    error: Some(format!("{e:#}")),
+                });
+            }
+        }
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))).into_response()
+}
+
+async fn get_engines_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    Json(prabu_box::inspect_all_native_engines(&state.prefix_dir)).into_response()
+}
+
+async fn install_engine_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(engine_id): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let id = engine_id.trim().to_ascii_lowercase();
+    if !prabu_box::is_known_engine_id(&id) {
+        return err_resp(StatusCode::BAD_REQUEST, format!("unknown engine id: {id}"));
+    }
+    let job_id = Uuid::new_v4().to_string();
+    let job_id_c = job_id.clone();
+    let state_c = state.clone();
+    tokio::spawn(async move {
+        let state_log = state_c.clone();
+        let jid = job_id_c.clone();
+        let res = prabu_box::install_native_engine_by_id(
+            &id,
+            &state_c.prefix_dir,
+            &state_c.target_pkg,
+            move |line| {
+                state_log.emit(WsBroadcast::PkgLog {
+                    job_id: jid.clone(),
+                    line,
+                    done: false,
+                    error: None,
+                });
+            },
+        )
+        .await;
+        match res {
+            Ok(installed) => {
+                state_c.emit(WsBroadcast::PkgLog {
+                    job_id: job_id_c,
+                    line: format!(
+                        "Done. {} {} ready ({})",
+                        installed.id, installed.version, installed.detail
+                    ),
+                    done: true,
+                    error: None,
+                });
+            }
+            Err(e) => {
+                state_c.emit(WsBroadcast::PkgLog {
+                    job_id: job_id_c,
+                    line: format!("{id} install failed: {e:#}"),
                     done: true,
                     error: Some(format!("{e:#}")),
                 });

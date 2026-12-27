@@ -1,6 +1,7 @@
 pub mod agy_native;
 pub mod claude_native;
 pub mod codex_native;
+pub mod engines;
 pub mod pkg;
 pub mod prefix;
 
@@ -16,6 +17,12 @@ pub use claude_native::{
 pub use codex_native::{
     detect_codex_target, inspect_native_codex_status, install_official_codex_native,
     write_codex_native_wrapper, NativeCodexInstallResult, NativeCodexStatus, CODEX_RELEASES_BASE,
+};
+pub use engines::{
+    detect_kilo_asset, inspect_all_native_engines, install_kilo_native,
+    install_native_engine_by_id, is_known_engine_id, write_hermes_wrapper, write_kilo_wrapper,
+    write_npm_engine_wrapper, write_zcode_wrapper, NativeEngineInstallResult, NativeEngineStatus,
+    KILO_RELEASES_BASE,
 };
 pub use pkg::{
     bootstrap_prefix, ensure_dns_files, InstalledPackage, PackageRecord, PkgManager,

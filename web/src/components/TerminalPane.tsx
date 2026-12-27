@@ -12,13 +12,15 @@ import {
   RefreshCw,
   TerminalSquare,
 } from "lucide-react";
-import { api, ResolvedTheme, Session, wsUrl } from "../api/client";
+import { api, NativeEngineStatus, ResolvedTheme, Session, wsUrl } from "../api/client";
+import { NATIVE_ENGINE_SPECS } from "../api/engines";
 import { BottomSheet, SheetOptionRow, SheetSectionLabel } from "./BottomSheet";
 
 interface TerminalPaneProps {
   session: Session | null;
   worktreePath: string | null;
   theme: ResolvedTheme;
+  engines?: NativeEngineStatus[];
   opencodeAvailable: boolean;
   nativeClaudeInstalled: boolean;
   nativeAgyInstalled: boolean;
@@ -79,6 +81,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   session,
   worktreePath,
   theme,
+  engines,
   opencodeAvailable,
   nativeClaudeInstalled,
   nativeAgyInstalled,
@@ -314,41 +317,28 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     }
   };
 
-  const launchClaudeNative = async () => {
-    if (!nativeClaudeInstalled) {
-      setLauncherOpen(false);
-      openEngines();
-      return;
-    }
-    await startPty("claude");
+  const isCliReady = (kind: string): boolean => {
+    const found = engines?.find((e) => e.agent_kind === kind);
+    if (found) return found.installed;
+    if (kind === "claude_bridge") return nativeClaudeInstalled;
+    if (kind === "open_code_acp") return opencodeAvailable;
+    if (kind === "agy_cli") return nativeAgyInstalled;
+    if (kind === "codex_cli") return nativeCodexInstalled;
+    return false;
   };
 
-  const launchOpenCodeNative = async () => {
-    if (!opencodeAvailable) {
+  const launchCliEngine = async (tuiCmd: string, ready: boolean) => {
+    if (!ready) {
       setLauncherOpen(false);
       openEngines();
       return;
     }
-    await startPty("opencode");
+    await startPty(tuiCmd);
   };
 
-  const launchAgyNative = async () => {
-    if (!nativeAgyInstalled) {
-      setLauncherOpen(false);
-      openEngines();
-      return;
-    }
-    await startPty("agy");
-  };
-
-  const launchCodexNative = async () => {
-    if (!nativeCodexInstalled) {
-      setLauncherOpen(false);
-      openEngines();
-      return;
-    }
-    await startPty("codex");
-  };
+  const sortedLaunchEngines = [...NATIVE_ENGINE_SPECS]
+    .map((s) => ({ spec: s, ready: isCliReady(s.kind) }))
+    .sort((a, b) => Number(b.ready) - Number(a.ready));
 
   const pasteClipboard = async () => {
     try {
@@ -377,41 +367,23 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           }}
         />
       )}
-      <SheetSectionLabel>Shell &amp; Native CLIs</SheetSectionLabel>
+      <SheetSectionLabel>Shell &amp; Native CLIs (12)</SheetSectionLabel>
       <SheetOptionRow
         icon={<TerminalSquare size={16} />}
         label="Shell"
         description="Interactive native shell"
         onClick={() => void startPty()}
       />
-      <SheetOptionRow
-        label="Claude Code"
-        description={nativeClaudeInstalled ? "Native glibc CLI" : "Tap to install in Engines"}
-        badge={nativeClaudeInstalled ? "Ready" : "Setup"}
-        badgeTone={nativeClaudeInstalled ? "ok" : "muted"}
-        onClick={() => void launchClaudeNative()}
-      />
-      <SheetOptionRow
-        label="OpenCode"
-        description={opencodeAvailable ? "OpenCode TUI" : "Tap to install in Engines"}
-        badge={opencodeAvailable ? "Ready" : "Setup"}
-        badgeTone={opencodeAvailable ? "ok" : "muted"}
-        onClick={() => void launchOpenCodeNative()}
-      />
-      <SheetOptionRow
-        label="AGY CLI"
-        description={nativeAgyInstalled ? "Google Antigravity TUI" : "Tap to install in Engines"}
-        badge={nativeAgyInstalled ? "Ready" : "Setup"}
-        badgeTone={nativeAgyInstalled ? "ok" : "muted"}
-        onClick={() => void launchAgyNative()}
-      />
-      <SheetOptionRow
-        label="Codex CLI"
-        description={nativeCodexInstalled ? "OpenAI Codex TUI" : "Tap to install in Engines"}
-        badge={nativeCodexInstalled ? "Ready" : "Setup"}
-        badgeTone={nativeCodexInstalled ? "ok" : "muted"}
-        onClick={() => void launchCodexNative()}
-      />
+      {sortedLaunchEngines.map(({ spec, ready }) => (
+        <SheetOptionRow
+          key={spec.id}
+          label={spec.label}
+          description={ready ? `${spec.meta} · ${spec.tuiCommand}` : "Tap to install in Engines"}
+          badge={ready ? "Ready" : "Setup"}
+          badgeTone={ready ? "ok" : "muted"}
+          onClick={() => void launchCliEngine(spec.tuiCommand, ready)}
+        />
+      ))}
     </BottomSheet>
   );
 

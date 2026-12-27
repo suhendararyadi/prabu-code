@@ -194,4 +194,55 @@ mod tests {
         assert!(board::read_board_doc(tmp.path(), "../secret.md").is_err());
         assert!(board::write_board_doc(tmp.path(), "evil.sh", "rm -rf /").is_err());
     }
+
+    #[test]
+    fn agent_kind_round_trip_and_helpers() {
+        let all = [
+            AgentKind::OpenCodeAcp,
+            AgentKind::GenericAcp,
+            AgentKind::DirectLlm,
+            AgentKind::PtyTerminal,
+            AgentKind::ClaudeBridge,
+            AgentKind::AgyCli,
+            AgentKind::CodexCli,
+            AgentKind::KiloCli,
+            AgentKind::QwenCli,
+            AgentKind::KimiCli,
+            AgentKind::MiniMaxCli,
+            AgentKind::DeepSeekCli,
+            AgentKind::OpenClawCli,
+            AgentKind::HermesCli,
+            AgentKind::ZCodeCli,
+        ];
+        assert_eq!(all.len(), 15);
+        for kind in &all {
+            assert_eq!(AgentKind::parse(kind.as_str()), *kind);
+            assert!(!kind.display_name().is_empty());
+            assert!(!kind.default_provider().is_empty());
+        }
+        assert_eq!(AgentKind::parse("kilocode"), AgentKind::KiloCli);
+        assert_eq!(AgentKind::parse("mcode"), AgentKind::MiniMaxCli);
+        assert_eq!(AgentKind::parse("dsh"), AgentKind::DeepSeekCli);
+        assert_eq!(AgentKind::parse("hermes_agent"), AgentKind::HermesCli);
+        assert_eq!(AgentKind::parse("zcode"), AgentKind::ZCodeCli);
+
+        assert!(AgentKind::KiloCli.is_acp());
+        assert!(AgentKind::QwenCli.is_acp());
+        assert!(AgentKind::KimiCli.is_acp());
+        assert!(AgentKind::MiniMaxCli.is_acp());
+        assert!(AgentKind::DeepSeekCli.is_acp());
+        assert!(AgentKind::OpenClawCli.is_acp());
+        assert!(AgentKind::HermesCli.is_acp());
+        assert!(!AgentKind::ZCodeCli.is_acp());
+        assert!(!AgentKind::CodexCli.is_acp());
+        assert!(!AgentKind::ClaudeBridge.is_acp());
+
+        assert_eq!(AgentKind::KiloCli.session_id_setting_prefix(), Some("kilo_sid"));
+        assert_eq!(AgentKind::ZCodeCli.session_id_setting_prefix(), Some("zcode_sid"));
+        assert_eq!(AgentKind::DirectLlm.session_id_setting_prefix(), None);
+        assert_eq!(AgentKind::DeepSeekCli.default_command(), Some("dsh --profile acp"));
+        assert_eq!(AgentKind::QwenCli.default_command(), Some("qwen --acp"));
+        assert_eq!(AgentKind::MiniMaxCli.default_command(), Some("mcode acp"));
+        assert_eq!(AgentKind::ZCodeCli.default_command(), Some("zcode"));
+    }
 }

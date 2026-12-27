@@ -37,6 +37,13 @@ import {
   WsMessage,
   wsUrl,
 } from "./api/client";
+import {
+  defaultConfigForKind,
+  engineSpecForKind,
+  isAcpAgentKind,
+  isEngineReady,
+  NATIVE_ENGINE_SPECS,
+} from "./api/engines";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
 import { TerminalPane } from "./components/TerminalPane";
@@ -119,22 +126,8 @@ function deriveQuickTitle(prompt: string, kind: AgentKind): string {
 }
 
 function quickConfigFor(kind: AgentKind): { provider: string; command?: string } {
-  switch (kind) {
-    case "claude_bridge":
-      return { provider: "claude-bridge", command: "native_glibc" };
-    case "open_code_acp":
-      return { provider: "opencode", command: "opencode acp" };
-    case "agy_cli":
-      return { provider: "agy", command: "agy acp" };
-    case "codex_cli":
-      return { provider: "codex", command: "codex" };
-    case "direct_llm":
-      return { provider: "anthropic" };
-    case "pty_terminal":
-      return { provider: "shell" };
-    case "generic_acp":
-      return { provider: "acp" };
-  }
+  const cfg = defaultConfigForKind(kind);
+  return { provider: cfg.provider, command: cfg.command || undefined };
 }
 
 export const App: React.FC = () => {
@@ -279,16 +272,10 @@ export const App: React.FC = () => {
   // Auto-select first installed engine for quick chat until user explicitly chooses one.
   useEffect(() => {
     if (!daemonInfo || quickAgentTouchedRef.current) return;
-    const next: AgentKind = daemonInfo.claude_native?.claude_installed
-      ? "claude_bridge"
-      : daemonInfo.opencode_available
-      ? "open_code_acp"
-      : daemonInfo.agy_native?.installed
-      ? "agy_cli"
-      : daemonInfo.codex_native?.installed
-      ? "codex_cli"
-      : "direct_llm";
-    setQuickAgent(next);
+    const ready = NATIVE_ENGINE_SPECS.find((spec) =>
+      isEngineReady(spec.kind, daemonInfo, daemonInfo.engines)
+    );
+    setQuickAgent(ready?.kind || "direct_llm");
   }, [daemonInfo]);
 
   // Native Android back button handler (strict top-down dismissal).
@@ -521,7 +508,7 @@ export const App: React.FC = () => {
     api.markRead(activeSessionId).catch(() => {});
 
     const kind = activeSession?.agent_kind;
-    if (kind === "open_code_acp" || kind === "agy_cli" || kind === "generic_acp") {
+    if (isAcpAgentKind(kind)) {
       probeAcp(activeSessionId);
     } else {
       setAcpInfo(null);
@@ -817,12 +804,7 @@ export const App: React.FC = () => {
   const handleOpenChat = useCallback(() => {
     setCenterMode("chat");
     api.getInfo().then(setDaemonInfo).catch(() => {});
-    if (
-      activeSession &&
-      (activeSession.agent_kind === "open_code_acp" ||
-        activeSession.agent_kind === "agy_cli" ||
-        activeSession.agent_kind === "generic_acp")
-    ) {
+    if (activeSession && isAcpAgentKind(activeSession.agent_kind)) {
       probeAcp(activeSession.id);
     }
   }, [activeSession, probeAcp]);
@@ -1005,6 +987,59 @@ export const App: React.FC = () => {
       return;
     }
     await handleOpenTerminal();
+  };
+
+  const handleStartEngineSession = async (kind: AgentKind) => {
+    if (!activeProjectId) {
+      notify("Open or create a project first");
+      return;
+    }
+    const spec = engineSpecForKind(kind);
+    const cfg = defaultConfigForKind(kind);
+    try {
+      const s = await api.createSession({
+        project_id: activeProjectId,
+        worktree_id: activeWorktree?.id,
+        title: spec?.label || agentLabel(kind),
+        agent_kind: kind,
+        provider: cfg.provider,
+        command: cfg.command || undefined,
+        auto_approve: false,
+      });
+      setSessions((prev) => upsertSession(prev, s));
+      setShowSettings(false);
+      handleSelectSession(s);
+      notify(`Started "${s.title}"`);
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : `Failed to start ${spec?.label || kind}`);
+    }
+  };
+
+  const handleOpenEngineTerminal = async (kind: AgentKind) => {
+    if (!activeProjectId) {
+      notify("Open or create a project first");
+      return;
+    }
+    const spec = engineSpecForKind(kind);
+    const cfg = defaultConfigForKind(kind);
+    try {
+      const s = await api.createSession({
+        project_id: activeProjectId,
+        worktree_id: activeWorktree?.id,
+        title: spec?.label || agentLabel(kind),
+        agent_kind: kind,
+        provider: cfg.provider,
+        command: cfg.command || undefined,
+        auto_approve: false,
+      });
+      setSessions((prev) => upsertSession(prev, s));
+      setShowSettings(false);
+      setActiveSessionId(s.id);
+      if (isCompact) setShowSidebar(false);
+      await handleOpenTerminal(s);
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : `Failed to open ${spec?.label || kind} terminal`);
+    }
   };
 
   const handleDeleteSession = async (id: string) => {
@@ -1374,6 +1409,7 @@ export const App: React.FC = () => {
               nativeAgyInstalled={nativeAgyInstalled}
               nativeCodexInstalled={nativeCodexInstalled}
               opencodeAvailable={!!daemonInfo?.opencode_available}
+              engines={daemonInfo?.engines}
               acpInfo={acpInfo}
               acpLoading={acpLoading}
               acpError={acpError}
@@ -1404,6 +1440,7 @@ export const App: React.FC = () => {
               session={activeSession}
               worktreePath={activeWorktree?.path || null}
               theme={resolvedTheme}
+              engines={daemonInfo?.engines}
               opencodeAvailable={!!daemonInfo?.opencode_available}
               nativeClaudeInstalled={nativeClaudeInstalled}
               nativeAgyInstalled={nativeAgyInstalled}
@@ -1603,6 +1640,7 @@ export const App: React.FC = () => {
           projectId={activeProjectId}
           worktrees={worktrees}
           bridges={bridges}
+          engines={daemonInfo?.engines}
           nativeClaudeInstalled={nativeClaudeInstalled}
           nativeAgyInstalled={nativeAgyInstalled}
           nativeCodexInstalled={nativeCodexInstalled}
@@ -1657,6 +1695,8 @@ export const App: React.FC = () => {
           onStartOpenCodeSession={handleStartOpenCodeSession}
           onStartAgySession={handleStartAgySession}
           onStartCodexSession={handleStartCodexSession}
+          onStartEngineSession={handleStartEngineSession}
+          onOpenEngineTerminal={handleOpenEngineTerminal}
           otaStatus={otaStatus}
           otaCheck={otaCheck}
           otaProgress={otaProgress}

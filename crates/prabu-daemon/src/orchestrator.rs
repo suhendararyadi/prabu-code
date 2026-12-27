@@ -5,11 +5,15 @@ use chrono::Utc;
 use prabu_agents::acp::{resolve_executable, split_command};
 use prabu_agents::bridge::{
     build_bridge_launch_with_cwd, build_native_agy_launch, build_native_codex_launch,
-    build_native_glibc_claude_launch, build_native_opencode_launch, write_bridge_handoff_file,
+    build_native_deepseek_launch, build_native_glibc_claude_launch, build_native_hermes_launch,
+    build_native_kilo_launch, build_native_kimi_launch, build_native_minimax_launch,
+    build_native_openclaw_launch, build_native_opencode_launch, build_native_qwen_launch,
+    build_native_zcode_launch, write_bridge_handoff_file,
 };
 use prabu_agents::claude_cli::{self, ClaudeCliOptions};
 use prabu_agents::codex_cli::{self, CodexCliOptions};
 use prabu_agents::direct_llm::run_direct_llm_turn;
+use prabu_agents::zcode_cli::{self, ZCodeCliOptions};
 use prabu_agents::{
     build_handoff_context_packet, AcpSessionInfo, AgentStreamEvent, AgentTurnRequest, HistoryTurn,
     ToolExecutionResult, ToolExecutor,
@@ -240,15 +244,10 @@ pub async fn start_turn(
                     if let Some(ext_id) = external_session_id
                         .filter(|s| !s.trim().is_empty() && s.trim() != "default")
                     {
-                        let key = match session_kind_for_stream {
-                            AgentKind::OpenCodeAcp | AgentKind::GenericAcp => {
-                                format!("opencode_sid:{sid_for_stream}")
-                            }
-                            AgentKind::AgyCli => format!("agy_sid:{sid_for_stream}"),
-                            AgentKind::CodexCli => format!("codex_sid:{sid_for_stream}"),
-                            AgentKind::ClaudeBridge => format!("claude_sid:{sid_for_stream}"),
-                            _ => String::new(),
-                        };
+                        let key = session_kind_for_stream
+                            .session_id_setting_prefix()
+                            .map(|p| format!("{p}:{sid_for_stream}"))
+                            .unwrap_or_default();
                         if !key.is_empty() {
                             let _ = state_for_stream.db.set_setting(key, ext_id).await;
                         }
@@ -258,10 +257,7 @@ pub async fn start_turn(
                             state_for_stream.db.get_session(sid_for_stream.clone()).await
                         {
                             let should_sync = cur.model.trim().is_empty()
-                                || (matches!(
-                                    session_kind_for_stream,
-                                    AgentKind::OpenCodeAcp | AgentKind::GenericAcp | AgentKind::AgyCli
-                                ) && cur.model != m);
+                                || (session_kind_for_stream.is_acp() && cur.model != m);
                             if should_sync {
                                 let _ = state_for_stream
                                     .db
@@ -402,11 +398,65 @@ pub async fn start_turn(
 
     tokio::spawn(async move {
         let run_res = match agent_kind {
-            AgentKind::OpenCodeAcp | AgentKind::GenericAcp | AgentKind::AgyCli => {
+            k if k.is_acp() => {
                 state_done
                     .acp
                     .run_prompt(&req, ev_tx.clone(), executor, cancel_rx.clone())
                     .await
+            }
+            AgentKind::ZCodeCli => {
+                let stored_sid = state_done
+                    .db
+                    .get_setting(format!("zcode_sid:{sid_done}"))
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && t != "default"
+                    });
+                let opts = ZCodeCliOptions {
+                    resume_session_id: stored_sid.clone(),
+                };
+                match zcode_cli::run_zcode_cli_turn(&req, opts, ev_tx.clone(), cancel_rx.clone())
+                    .await
+                {
+                    Ok(outcome) if outcome.resume_not_found && stored_sid.is_some() => {
+                        let _ = state_done
+                            .db
+                            .set_setting(format!("zcode_sid:{sid_done}"), String::new())
+                            .await;
+                        match zcode_cli::run_zcode_cli_turn(
+                            &req,
+                            ZCodeCliOptions::default(),
+                            ev_tx.clone(),
+                            cancel_rx.clone(),
+                        )
+                        .await
+                        {
+                            Ok(o2) => {
+                                if let Some(ext) = o2.external_session_id {
+                                    let _ = state_done
+                                        .db
+                                        .set_setting(format!("zcode_sid:{sid_done}"), ext)
+                                        .await;
+                                }
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Ok(outcome) => {
+                        if let Some(ext) = outcome.external_session_id {
+                            let _ = state_done
+                                .db
+                                .set_setting(format!("zcode_sid:{sid_done}"), ext)
+                                .await;
+                        }
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
             }
             AgentKind::CodexCli => {
                 let stored_sid = state_done
@@ -770,6 +820,43 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
                 });
             build_native_codex_launch(&state.prefix_dir, resume_sid.as_deref())
         }
+        AgentKind::KiloCli
+        | AgentKind::QwenCli
+        | AgentKind::KimiCli
+        | AgentKind::MiniMaxCli
+        | AgentKind::DeepSeekCli
+        | AgentKind::OpenClawCli
+        | AgentKind::HermesCli
+        | AgentKind::ZCodeCli => {
+            if session.agent_kind.is_acp() {
+                state.acp.close_session(&session.id).await;
+            }
+            let resume_sid = match session.agent_kind.session_id_setting_prefix() {
+                Some(prefix) => state
+                    .db
+                    .get_setting(format!("{prefix}:{}", session.id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && t != "default"
+                    }),
+                None => None,
+            };
+            let sid_ref = resume_sid.as_deref();
+            match session.agent_kind {
+                AgentKind::KiloCli => build_native_kilo_launch(&state.prefix_dir, sid_ref),
+                AgentKind::QwenCli => build_native_qwen_launch(&state.prefix_dir, sid_ref),
+                AgentKind::KimiCli => build_native_kimi_launch(&state.prefix_dir, sid_ref),
+                AgentKind::MiniMaxCli => build_native_minimax_launch(&state.prefix_dir, sid_ref),
+                AgentKind::DeepSeekCli => build_native_deepseek_launch(&state.prefix_dir, sid_ref),
+                AgentKind::OpenClawCli => build_native_openclaw_launch(&state.prefix_dir, sid_ref),
+                AgentKind::HermesCli => build_native_hermes_launch(&state.prefix_dir, sid_ref),
+                AgentKind::ZCodeCli => build_native_zcode_launch(&state.prefix_dir, sid_ref),
+                _ => unreachable!(),
+            }
+        }
         AgentKind::ClaudeBridge => {
             let cmd_ref = session.command.as_deref().filter(|s| !s.trim().is_empty());
             let is_native = match cmd_ref {
@@ -848,15 +935,10 @@ pub async fn build_agent_request(
     let board_preamble = build_board_preamble(Path::new(&project.root_path));
     let secrets = state.secrets_snapshot().await;
     let extra_env = state.child_env(Some(&session.id)).await;
-    let sid_key = match session.agent_kind {
-        AgentKind::OpenCodeAcp | AgentKind::GenericAcp => {
-            Some(format!("opencode_sid:{}", session.id))
-        }
-        AgentKind::AgyCli => Some(format!("agy_sid:{}", session.id)),
-        AgentKind::CodexCli => Some(format!("codex_sid:{}", session.id)),
-        AgentKind::ClaudeBridge => Some(format!("claude_sid:{}", session.id)),
-        _ => None,
-    };
+    let sid_key = session
+        .agent_kind
+        .session_id_setting_prefix()
+        .map(|p| format!("{p}:{}", session.id));
     let resume_session_id = match sid_key {
         Some(key) => state
             .db
@@ -899,10 +981,7 @@ pub async fn probe_acp_options(state: &AppState, session_id: &str) -> Result<Acp
         .get_session(session_id.to_string())
         .await?
         .ok_or_else(|| anyhow!("session {session_id} not found"))?;
-    if !matches!(
-        session.agent_kind,
-        AgentKind::OpenCodeAcp | AgentKind::GenericAcp | AgentKind::AgyCli
-    ) {
+    if !session.agent_kind.is_acp() {
         return Err(anyhow!("session is not an ACP agent"));
     }
     let worktree = state
@@ -924,12 +1003,12 @@ pub async fn probe_acp_options(state: &AppState, session_id: &str) -> Result<Acp
 
     let acp_sid = info.acp_session_id.trim();
     if !acp_sid.is_empty() && acp_sid != "default" {
-        let key = if session.agent_kind == AgentKind::AgyCli {
-            format!("agy_sid:{session_id}")
-        } else {
-            format!("opencode_sid:{session_id}")
-        };
-        let _ = state.db.set_setting(key, acp_sid.to_string()).await;
+        if let Some(prefix) = session.agent_kind.session_id_setting_prefix() {
+            let _ = state
+                .db
+                .set_setting(format!("{prefix}:{session_id}"), acp_sid.to_string())
+                .await;
+        }
     }
 
     if let Some(model_opt) = info
@@ -1084,10 +1163,19 @@ pub async fn spawn_worker(
         parent_session_id: Some(parent.id.clone()),
         handoff_from_session_id: None,
         title: req.title.clone(),
-        agent_kind: kind,
+        agent_kind: kind.clone(),
         provider,
         model,
-        command: req.command.or_else(|| parent.command.clone()),
+        command: req
+            .command
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if kind == parent.agent_kind {
+                    parent.command.clone()
+                } else {
+                    kind.default_command().map(String::from)
+                }
+            }),
         status: SessionStatus::Idle,
         unread: false,
         auto_approve: req.auto_approve.unwrap_or(parent.auto_approve),
@@ -1255,7 +1343,10 @@ pub async fn handoff_session(
         agent_kind: target_kind.clone(),
         provider: target_provider,
         model: target_model,
-        command: req.target_command,
+        command: req
+            .target_command
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| target_kind.default_command().map(String::from)),
         status: SessionStatus::Idle,
         unread: true,
         auto_approve: req.auto_approve.unwrap_or(source.auto_approve),
@@ -1868,13 +1959,5 @@ fn slugify(s: &str) -> String {
 }
 
 fn default_provider_for(kind: &AgentKind) -> &'static str {
-    match kind {
-        AgentKind::OpenCodeAcp => "opencode",
-        AgentKind::AgyCli => "agy",
-        AgentKind::CodexCli => "codex",
-        AgentKind::GenericAcp => "acp",
-        AgentKind::DirectLlm => "anthropic",
-        AgentKind::PtyTerminal => "shell",
-        AgentKind::ClaudeBridge => "claude-bridge",
-    }
+    kind.default_provider()
 }

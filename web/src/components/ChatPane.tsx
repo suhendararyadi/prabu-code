@@ -29,9 +29,11 @@ import {
   agentLabel,
   ApprovalItem,
   CanonicalEvent,
+  NativeEngineStatus,
   Project,
   Session,
 } from "../api/client";
+import { engineSpecForKind, isAcpAgentKind, NATIVE_ENGINE_SPECS } from "../api/engines";
 import { BottomSheet, SheetOptionRow, SheetSectionLabel } from "./BottomSheet";
 import { DiffLines, isDiffText, MarkdownBody, stripAnsi } from "./MarkdownBody";
 
@@ -116,6 +118,7 @@ interface ChatPaneProps {
   opencodeAvailable: boolean;
   nativeAgyInstalled: boolean;
   nativeCodexInstalled: boolean;
+  engines?: NativeEngineStatus[];
   acpInfo: AcpSessionInfo | null;
   acpLoading: boolean;
   acpError: string | null;
@@ -150,20 +153,10 @@ function shortPillLabel(raw: string, max = 18): string {
 }
 
 function shortQuickName(kind: AgentKind): string {
-  switch (kind) {
-    case "claude_bridge":
-      return "Claude";
-    case "open_code_acp":
-      return "OpenCode";
-    case "agy_cli":
-      return "AGY";
-    case "codex_cli":
-      return "Codex";
-    case "direct_llm":
-      return "Direct";
-    default:
-      return agentLabel(kind);
-  }
+  const spec = engineSpecForKind(kind);
+  if (spec) return spec.shortLabel;
+  if (kind === "direct_llm") return "Direct";
+  return agentLabel(kind);
 }
 
 function groupChoices(options: AcpOptionChoice[]): Array<{ group: string; items: AcpOptionChoice[] }> {
@@ -564,6 +557,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   opencodeAvailable,
   nativeAgyInstalled,
   nativeCodexInstalled,
+  engines,
   acpInfo,
   acpLoading,
   acpError,
@@ -671,38 +665,36 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const isAgy = session?.agent_kind === "agy_cli";
   const isCodex = session?.agent_kind === "codex_cli";
   const isOpenCode = session?.agent_kind === "open_code_acp";
-  const isAcp =
-    session?.agent_kind === "open_code_acp" ||
-    session?.agent_kind === "agy_cli" ||
-    session?.agent_kind === "generic_acp";
+  const isAcp = isAcpAgentKind(session?.agent_kind);
   const isDirect = session?.agent_kind === "direct_llm";
   const isClaude = session?.agent_kind === "claude_bridge";
 
+  const isQuickReady = (kind: AgentKind): boolean => {
+    const found = engines?.find((e) => e.agent_kind === kind);
+    if (found) return found.installed;
+    if (kind === "claude_bridge") return nativeClaudeInstalled;
+    if (kind === "open_code_acp") return opencodeAvailable;
+    if (kind === "agy_cli") return nativeAgyInstalled;
+    if (kind === "codex_cli") return nativeCodexInstalled;
+    return false;
+  };
+
+  const quickNativeItems: Array<{ kind: AgentKind; label: string; desc: string; ready: boolean }> =
+    NATIVE_ENGINE_SPECS.map((spec) => {
+      const ready = isQuickReady(spec.kind);
+      const st = engines?.find((e) => e.agent_kind === spec.kind);
+      const ver = st?.version ? `v${st.version} · ` : "";
+      return {
+        kind: spec.kind,
+        label: spec.label,
+        desc: ready ? `${ver}${spec.meta} · ready` : `${spec.meta} · tap to install in Engines`,
+        ready,
+      };
+    });
+  quickNativeItems.sort((a, b) => Number(b.ready) - Number(a.ready));
+
   const quickAgentItems: Array<{ kind: AgentKind; label: string; desc: string; ready: boolean }> = [
-    {
-      kind: "claude_bridge",
-      label: "Claude Code",
-      desc: nativeClaudeInstalled ? "Native glibc · ready" : "Not installed yet",
-      ready: nativeClaudeInstalled,
-    },
-    {
-      kind: "open_code_acp",
-      label: "OpenCode",
-      desc: opencodeAvailable ? "ACP v1 & TUI · ready" : "Not installed yet",
-      ready: opencodeAvailable,
-    },
-    {
-      kind: "agy_cli",
-      label: "AGY CLI",
-      desc: nativeAgyInstalled ? "Antigravity ACP · ready" : "Not installed yet",
-      ready: nativeAgyInstalled,
-    },
-    {
-      kind: "codex_cli",
-      label: "Codex CLI",
-      desc: nativeCodexInstalled ? "OpenAI Codex · ready" : "Not installed yet",
-      ready: nativeCodexInstalled,
-    },
+    ...quickNativeItems,
     {
       kind: "direct_llm",
       label: "Direct API",
@@ -713,6 +705,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const selectedQuickInfo =
     quickAgentItems.find((a) => a.kind === quickAgent) || quickAgentItems[0];
+
+  const homeQuickPills: typeof quickAgentItems = (() => {
+    const picked: typeof quickAgentItems = [selectedQuickInfo];
+    for (const item of quickAgentItems) {
+      if (picked.length >= 4) break;
+      if (!picked.some((p) => p.kind === item.kind)) {
+        picked.push(item);
+      }
+    }
+    return picked;
+  })();
 
   const pendingForSession = new Map<string, ApprovalItem>();
   if (session) {
@@ -859,7 +862,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               {!session && (
                 <>
                   <div className="quick-agent-row horizontal-scroll" role="tablist" aria-label="Select agent">
-                    {quickAgentItems.map((item) => (
+                    {homeQuickPills.map((item) => (
                       <button
                         key={item.kind}
                         type="button"
@@ -872,6 +875,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         <span>{shortQuickName(item.kind)}</span>
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className="quick-agent-pill"
+                      onClick={() => setSheet({ kind: "quick_agent" })}
+                      aria-label="Choose from all 12 engines"
+                    >
+                      <span>More</span>
+                      <ChevronDown size={13} />
+                    </button>
                   </div>
                   {!selectedQuickInfo.ready && (
                     <button
@@ -1561,6 +1573,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             }}
           />
         ))}
+        <SheetOptionRow
+          icon={<SlidersHorizontal size={17} />}
+          label="Manage engines"
+          description="Install or update all 12 native CLIs"
+          onClick={() => {
+            setSheet(null);
+            onOpenClaudeSettings();
+          }}
+        />
       </BottomSheet>
 
       <BottomSheet

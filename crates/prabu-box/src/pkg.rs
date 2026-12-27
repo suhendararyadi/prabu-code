@@ -20,7 +20,9 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("opencode", "OpenCode CLI & ACP v1 coding agent (Bun + ripgrep)"),
     ("glibc", "GNU C Library + ld-linux-aarch64.so.1 for Native Claude Code"),
     ("nodejs", "Node.js JavaScript runtime for MCP/tooling"),
+    ("nodejs-lts", "Node.js 24 LTS native Bionic runtime (Qwen, Kimi, MiniMax, DeepSeek, OpenClaw, ZCode)"),
     ("python", "Python 3 interpreter"),
+    ("uv", "Fast Rust Python package installer for Hermes Agent"),
     ("bun", "Fast JavaScript/TypeScript runtime"),
     ("openssh", "SSH client for optional remote host sessions"),
 ];

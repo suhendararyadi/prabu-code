@@ -1,11 +1,18 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
-import { AgentKind, BridgeConfig, Worktree } from "../api/client";
+import { AgentKind, BridgeConfig, NativeEngineStatus, Worktree } from "../api/client";
+import {
+  defaultConfigForKind,
+  engineSpecForKind,
+  isAcpAgentKind,
+  NATIVE_ENGINE_SPECS,
+} from "../api/engines";
 
 interface NewSessionModalProps {
   projectId: string;
   worktrees: Worktree[];
   bridges: BridgeConfig[];
+  engines?: NativeEngineStatus[];
   nativeClaudeInstalled: boolean;
   nativeAgyInstalled: boolean;
   nativeCodexInstalled: boolean;
@@ -24,47 +31,29 @@ interface NewSessionModalProps {
 }
 
 function defaultTitleFor(kind: AgentKind): string {
+  const spec = engineSpecForKind(kind);
+  if (spec) return spec.label;
   switch (kind) {
-    case "claude_bridge":
-      return "Claude Code";
-    case "agy_cli":
-      return "AGY CLI";
-    case "codex_cli":
-      return "Codex CLI";
-    case "open_code_acp":
-      return "OpenCode";
     case "generic_acp":
       return "ACP Session";
     case "pty_terminal":
       return "Terminal";
     case "direct_llm":
       return "Direct API";
+    default:
+      return "Session";
   }
 }
 
 function defaultsFor(kind: AgentKind): { provider: string; command: string } {
-  switch (kind) {
-    case "claude_bridge":
-      return { provider: "claude-bridge", command: "native_glibc" };
-    case "open_code_acp":
-      return { provider: "opencode", command: "opencode acp" };
-    case "agy_cli":
-      return { provider: "agy", command: "agy acp" };
-    case "codex_cli":
-      return { provider: "codex", command: "codex" };
-    case "direct_llm":
-      return { provider: "anthropic", command: "" };
-    case "generic_acp":
-      return { provider: "acp", command: "" };
-    case "pty_terminal":
-      return { provider: "shell", command: "" };
-  }
+  return defaultConfigForKind(kind);
 }
 
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   projectId,
   worktrees,
   bridges,
+  engines,
   nativeClaudeInstalled,
   nativeAgyInstalled,
   nativeCodexInstalled,
@@ -72,15 +61,18 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   onClose,
   onCreate,
 }) => {
-  const initialKind: AgentKind = nativeClaudeInstalled
-    ? "claude_bridge"
-    : opencodeAvailable
-    ? "open_code_acp"
-    : nativeAgyInstalled
-    ? "agy_cli"
-    : nativeCodexInstalled
-    ? "codex_cli"
-    : "direct_llm";
+  const readyFor = (kind: AgentKind): boolean => {
+    const found = engines?.find((e) => e.agent_kind === kind);
+    if (found) return found.installed;
+    if (kind === "claude_bridge") return nativeClaudeInstalled;
+    if (kind === "open_code_acp") return opencodeAvailable;
+    if (kind === "agy_cli") return nativeAgyInstalled;
+    if (kind === "codex_cli") return nativeCodexInstalled;
+    return true;
+  };
+
+  const firstReadyNative = NATIVE_ENGINE_SPECS.find((s) => readyFor(s.kind));
+  const initialKind: AgentKind = firstReadyNative?.kind || "direct_llm";
 
   const initialDefs = defaultsFor(initialKind);
 
@@ -97,11 +89,16 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [err, setErr] = useState("");
   const [customBridge, setCustomBridge] = useState(false);
 
+  const nativeCards = NATIVE_ENGINE_SPECS.map((s) => ({
+    kind: s.kind,
+    label: s.label,
+    meta: s.meta,
+    ready: readyFor(s.kind),
+  }));
+  nativeCards.sort((a, b) => Number(b.ready) - Number(a.ready));
+
   const agentCards: Array<{ kind: AgentKind; label: string; meta: string; ready: boolean }> = [
-    { kind: "claude_bridge", label: "Claude Code", meta: "Native glibc", ready: nativeClaudeInstalled },
-    { kind: "open_code_acp", label: "OpenCode", meta: "ACP v1 & TUI", ready: opencodeAvailable },
-    { kind: "agy_cli", label: "AGY CLI", meta: "Antigravity ACP", ready: nativeAgyInstalled },
-    { kind: "codex_cli", label: "Codex CLI", meta: "OpenAI static", ready: nativeCodexInstalled },
+    ...nativeCards,
     { kind: "direct_llm", label: "Direct API", meta: "BYO key / Ollama", ready: true },
     { kind: "pty_terminal", label: "Terminal", meta: "Shell session", ready: true },
   ];
@@ -218,10 +215,11 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                     value={agentKind}
                     onChange={(e) => selectAgent(e.target.value as AgentKind)}
                   >
-                    <option value="claude_bridge">Claude Code</option>
-                    <option value="open_code_acp">OpenCode ACP</option>
-                    <option value="agy_cli">AGY CLI</option>
-                    <option value="codex_cli">Codex CLI</option>
+                    {NATIVE_ENGINE_SPECS.map((s) => (
+                      <option key={s.kind} value={s.kind}>
+                        {s.label}
+                      </option>
+                    ))}
                     <option value="direct_llm">Direct LLM</option>
                     <option value="generic_acp">Generic ACP</option>
                     <option value="pty_terminal">Terminal</option>
@@ -265,9 +263,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 </label>
               )}
 
-              {(agentKind === "open_code_acp" ||
-                agentKind === "agy_cli" ||
-                agentKind === "generic_acp" ||
+              {(isAcpAgentKind(agentKind) ||
+                agentKind === "zcode_cli" ||
                 agentKind === "pty_terminal") && (
                 <label className="field">
                   <span>Command</span>
@@ -275,13 +272,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                     className="mono"
                     value={command}
                     onChange={(e) => setCommand(e.target.value)}
-                    placeholder={
-                      agentKind === "open_code_acp"
-                        ? "opencode acp"
-                        : agentKind === "agy_cli"
-                        ? "agy acp"
-                        : "sh"
-                    }
+                    placeholder={engineSpecForKind(agentKind)?.defaultCommand || "sh"}
                   />
                 </label>
               )}

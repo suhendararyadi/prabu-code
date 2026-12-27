@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { AgentKind, Session } from "../api/client";
+import { NATIVE_ENGINE_SPECS } from "../api/engines";
 
 interface HandoffModalProps {
   mode: "spawn" | "handoff";
@@ -30,10 +31,12 @@ interface HandoffModalProps {
 }
 
 const TARGET_ENGINES: Array<{ kind: AgentKind; label: string; provider: string; command: string }> = [
-  { kind: "claude_bridge", label: "Claude", provider: "claude-bridge", command: "native_glibc" },
-  { kind: "open_code_acp", label: "OpenCode", provider: "opencode", command: "opencode acp" },
-  { kind: "agy_cli", label: "AGY", provider: "agy", command: "agy acp" },
-  { kind: "codex_cli", label: "Codex", provider: "codex", command: "codex" },
+  ...NATIVE_ENGINE_SPECS.map((s) => ({
+    kind: s.kind,
+    label: s.shortLabel,
+    provider: s.provider,
+    command: s.defaultCommand,
+  })),
   { kind: "direct_llm", label: "Direct API", provider: "anthropic", command: "" },
 ];
 

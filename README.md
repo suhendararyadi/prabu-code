@@ -7,19 +7,38 @@
 
 **Prabu Code** is a native Android ARM64 Multi-Agent Development Environment (ADE) that runs official coding agent CLIs directly on your phone or tablet — **zero PRoot, zero container emulation, zero Termux dependency**.
 
-Orchestrate **Claude Code**, **OpenCode**, **AGY CLI**, **Codex CLI**, Direct API models, and remote SSH hosts inside a calm, mobile-first workspace with connected sessions, Git worktree isolation, an integrated terminal, and automatic Hybrid 2-Tier OTA updates.
+Orchestrate **12 native Android ARM64 coding agent CLIs** — **Claude Code**, **OpenCode**, **AGY CLI**, **Codex CLI**, **Kilo Code**, **Qwen Code**, **Kimi Code**, **MiniMax Code**, **DeepSeek Harness**, **OpenClaw**, **Hermes Agent**, and **ZCode** — plus Direct API models and remote SSH hosts inside a calm, mobile-first workspace with connected sessions, Git worktree isolation, an integrated terminal, and automatic Hybrid 2-Tier OTA updates.
 
 ---
 
 ## Highlights
 
-- **100% Native Android ARM64 Runtime** — Runs Rust binaries directly on Android Bionic (compiled with 16 KB page alignment for Android 15/16) plus a native `glibc` loader for unmodified official Linux ARM64 CLIs. No PRoot overhead.
-- **Unified Native Engines** — Manage and launch **Claude Code**, **OpenCode** (ACP v1 & TUI with free promo models), **AGY CLI** (Google Antigravity ACP v1 & TUI), **Codex CLI** (OpenAI static musl binary), BYOK **Direct API** providers (`Anthropic`, `Gemini`, `OpenAI`, `OpenRouter`, `Ollama`), and **Remote SSH Hosts** from a single `Engines` tab.
-- **Connected Multi-Agent Sessions** — Hand off context, decisions, and git diffs between different agents, spawn parallel child workers in isolated Git worktrees, inspect a shared Markdown Context Board (`.prabu/context/{PLAN,DECISIONS,BOARD}.md`), and coordinate agents via the built-in `prabu-ctl` MCP server (9 tools).
-- **Mobile-First Agent UI** — Calm monochrome design with `Dark`, `Light`, and `System` themes, edge-swipe navigation drawer, single-row header, grouped/humanized tool activity timeline, floating auto-growing composer with bottom-sheet pickers, Android native Back-button integration, and a 1-tap toggle to an interactive `@xterm/xterm` terminal with soft modifier keys (`Esc`, `Tab`, `S-Tab`, `Ctrl`, `Alt`, arrows, `^C`, `^D`).
+- **100% Native Android ARM64 Runtime** — Runs Rust binaries directly on Android Bionic (compiled with 16 KB page alignment for Android 15/16), static ARM64 musl binaries, native Bionic Node.js 24 LTS & Python 3.14 + `uv`, plus a native `glibc` loader for unmodified Linux ARM64 CLIs. No PRoot overhead.
+- **12 Unified Native Engines** — Install, filter, update, and launch all 12 CLI engines alongside BYOK **Direct API** providers and **Remote SSH Hosts** from a single `Engines` tab.
+- **Connected Multi-Agent Sessions** — Hand off context, decisions, and git diffs between any of the 12 agents, spawn parallel child workers in isolated Git worktrees, inspect a shared Markdown Context Board (`.prabu/context/{PLAN,DECISIONS,BOARD}.md`), and coordinate agents via the built-in `prabu-ctl` MCP server (9 tools).
+- **Mobile-First Agent UI** — Calm monochrome design with `Dark`, `Light`, and `System` themes, edge-swipe navigation drawer, single-row header, grouped/humanized tool activity timeline, floating auto-growing composer with bottom-sheet pickers (`More` opens all 12 agents), Android native Back-button integration, and a 1-tap toggle to an interactive `@xterm/xterm` terminal with soft modifier keys (`Esc`, `Tab`, `S-Tab`, `Ctrl`, `Alt`, arrows, `^C`, `^D`).
 - **Automatic Hybrid 2-Tier OTA Updates** — Out of the box, installs check [`suhendararyadi/prabu-code`](https://github.com/suhendararyadi/prabu-code/releases/latest) automatically:
   - **Web Hot-OTA** (~215 KB `.tar.gz`): SHA-256 verified, atomically swapped with automatic rollback backup, zero Android install prompt.
   - **In-App APK Updater**: SHA-256 verified download served via a pure-platform `ApkFileProvider` to trigger Android's 1-tap in-place update without losing sessions or installed engines.
+
+---
+
+## Supported Native Engines (12)
+
+| Engine | Kind | Runtime | Chat Protocol | TUI Command |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `claude_bridge` | Native `glibc` | `stream-json` | `claude` |
+| **OpenCode** | `open_code_acp` | Bionic pkg | ACP v1 | `opencode` |
+| **AGY CLI** | `agy_cli` | Standalone Bionic | ACP v1 | `agy` |
+| **Codex CLI** | `codex_cli` | Static musl | `exec --json` | `codex` |
+| **Kilo Code** | `kilo_cli` | Static musl | ACP v1 | `kilo` |
+| **Qwen Code** | `qwen_cli` | Node 24 LTS (Bionic) | ACP v1 | `qwen` |
+| **Kimi Code** | `kimi_cli` | Node 24 LTS (Bionic) | ACP v1 | `kimi` |
+| **MiniMax Code** | `minimax_cli` | Node 24 LTS (Bionic) | ACP v1 | `mcode` |
+| **DeepSeek Harness** | `deepseek_cli` | Node 24 LTS (Bionic) | ACP v1 | `dsh --profile tui` |
+| **OpenClaw** | `openclaw_cli` | Node 24 LTS (Bionic) | ACP v1 | `openclaw tui` |
+| **Hermes Agent** | `hermes_cli` | Python 3.14 + `uv` | ACP v1 | `hermes` |
+| **ZCode** | `zcode_cli` | Node 24 LTS + `pnpm` | `stream-json` | `zcode` |
 
 ---
 

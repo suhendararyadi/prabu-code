@@ -2,6 +2,14 @@ export type AgentKind =
   | "open_code_acp"
   | "agy_cli"
   | "codex_cli"
+  | "kilo_cli"
+  | "qwen_cli"
+  | "kimi_cli"
+  | "minimax_cli"
+  | "deepseek_cli"
+  | "openclaw_cli"
+  | "hermes_cli"
+  | "zcode_cli"
   | "generic_acp"
   | "direct_llm"
   | "pty_terminal"
@@ -161,6 +169,26 @@ export interface NativeCodexStatus {
   wrapper_path: string;
 }
 
+export interface NativeEngineStatus {
+  id: string;
+  agent_kind: AgentKind;
+  name: string;
+  short_name: string;
+  tagline: string;
+  protocol: string;
+  runtime: string;
+  installed: boolean;
+  prereqs_ready: boolean;
+  prereq_label: string;
+  version: string | null;
+  sha256: string | null;
+  wrapper_path: string;
+  default_command: string;
+  tui_command: string;
+  auth_hint: string;
+  upstream_url: string;
+}
+
 export interface GitFileStatus {
   path: string;
   status: string;
@@ -220,6 +248,7 @@ export interface DaemonInfo {
   claude_native?: NativeClaudeStatus;
   agy_native?: NativeAgyStatus;
   codex_native?: NativeCodexStatus;
+  engines?: NativeEngineStatus[];
   max_workers: number;
   secrets: Record<string, { configured: boolean; hint: string }>;
 }
@@ -558,6 +587,9 @@ export const api = {
   getNativeCodexStatus: () => req<NativeCodexStatus>("/api/codex-native/status"),
   installNativeCodex: () =>
     req<{ job_id: string }>("/api/codex-native/install", { method: "POST" }),
+  getEnginesStatus: () => req<NativeEngineStatus[]>("/api/engines/status"),
+  installEngine: (id: string) =>
+    req<{ job_id: string }>(`/api/engines/${encodeURIComponent(id)}/install`, { method: "POST" }),
   listBridges: () => req<BridgeConfig[]>("/api/bridges"),
   upsertBridge: (b: Partial<BridgeConfig> & { name: string; kind: BridgeConfig["kind"] }) =>
     req<BridgeConfig>("/api/bridges", { method: "POST", body: JSON.stringify(b) }),
@@ -616,6 +648,22 @@ export function agentLabel(kind: AgentKind): string {
       return "AGY CLI";
     case "codex_cli":
       return "Codex CLI";
+    case "kilo_cli":
+      return "Kilo Code";
+    case "qwen_cli":
+      return "Qwen Code";
+    case "kimi_cli":
+      return "Kimi Code";
+    case "minimax_cli":
+      return "MiniMax Code";
+    case "deepseek_cli":
+      return "DeepSeek Harness";
+    case "openclaw_cli":
+      return "OpenClaw";
+    case "hermes_cli":
+      return "Hermes Agent";
+    case "zcode_cli":
+      return "ZCode";
     case "generic_acp":
       return "ACP Agent";
     case "direct_llm":

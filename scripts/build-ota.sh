@@ -99,7 +99,7 @@ manifest = {
         "bundle_url": f"{url_prefix}{web_name}",
         "bundle_sha256": web_sha,
         "bundle_size": web_size,
-        "min_app_version": version if skip_apk == "0" else "1.0.0",
+        "min_app_version": version if skip_apk == "0" else "1.1.0",
     },
 }
 

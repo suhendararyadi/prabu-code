@@ -20,7 +20,7 @@ import java.io.InputStream;
 public final class RuntimeInstaller {
     private static final String TAG = "PrabuInstaller";
     private static final String WEB_ASSET_ROOT = "web";
-    private static final String STAMP_VERSION = "1.0.0";
+    private static final String STAMP_VERSION = "1.1.0";
 
     private RuntimeInstaller() {}
 

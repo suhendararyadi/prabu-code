@@ -11,6 +11,14 @@ pub enum AgentKind {
     ClaudeBridge,
     AgyCli,
     CodexCli,
+    KiloCli,
+    QwenCli,
+    KimiCli,
+    MiniMaxCli,
+    DeepSeekCli,
+    OpenClawCli,
+    HermesCli,
+    ZCodeCli,
 }
 
 impl AgentKind {
@@ -23,6 +31,14 @@ impl AgentKind {
             AgentKind::ClaudeBridge => "claude_bridge",
             AgentKind::AgyCli => "agy_cli",
             AgentKind::CodexCli => "codex_cli",
+            AgentKind::KiloCli => "kilo_cli",
+            AgentKind::QwenCli => "qwen_cli",
+            AgentKind::KimiCli => "kimi_cli",
+            AgentKind::MiniMaxCli => "minimax_cli",
+            AgentKind::DeepSeekCli => "deepseek_cli",
+            AgentKind::OpenClawCli => "openclaw_cli",
+            AgentKind::HermesCli => "hermes_cli",
+            AgentKind::ZCodeCli => "zcode_cli",
         }
     }
 
@@ -35,6 +51,14 @@ impl AgentKind {
             "claude_bridge" | "claude" | "bridge" => AgentKind::ClaudeBridge,
             "agy_cli" | "agy" | "antigravity" | "antigravity_cli" => AgentKind::AgyCli,
             "codex_cli" | "codex" | "openai_codex" => AgentKind::CodexCli,
+            "kilo_cli" | "kilo" | "kilocode" => AgentKind::KiloCli,
+            "qwen_cli" | "qwen" | "qwen_code" => AgentKind::QwenCli,
+            "kimi_cli" | "kimi" | "kimi_code" => AgentKind::KimiCli,
+            "minimax_cli" | "minimax" | "mcode" | "minimax_code" => AgentKind::MiniMaxCli,
+            "deepseek_cli" | "deepseek" | "dsh" | "deepseek_harness" => AgentKind::DeepSeekCli,
+            "openclaw_cli" | "openclaw" => AgentKind::OpenClawCli,
+            "hermes_cli" | "hermes" | "hermes_agent" => AgentKind::HermesCli,
+            "zcode_cli" | "zcode" => AgentKind::ZCodeCli,
             _ => AgentKind::DirectLlm,
         }
     }
@@ -48,6 +72,86 @@ impl AgentKind {
             AgentKind::ClaudeBridge => "Claude Code",
             AgentKind::AgyCli => "AGY CLI",
             AgentKind::CodexCli => "Codex CLI",
+            AgentKind::KiloCli => "Kilo Code",
+            AgentKind::QwenCli => "Qwen Code",
+            AgentKind::KimiCli => "Kimi Code",
+            AgentKind::MiniMaxCli => "MiniMax Code",
+            AgentKind::DeepSeekCli => "DeepSeek Harness",
+            AgentKind::OpenClawCli => "OpenClaw",
+            AgentKind::HermesCli => "Hermes Agent",
+            AgentKind::ZCodeCli => "ZCode",
+        }
+    }
+
+    pub fn is_acp(&self) -> bool {
+        matches!(
+            self,
+            AgentKind::OpenCodeAcp
+                | AgentKind::GenericAcp
+                | AgentKind::AgyCli
+                | AgentKind::KiloCli
+                | AgentKind::QwenCli
+                | AgentKind::KimiCli
+                | AgentKind::MiniMaxCli
+                | AgentKind::DeepSeekCli
+                | AgentKind::OpenClawCli
+                | AgentKind::HermesCli
+        )
+    }
+
+    pub fn session_id_setting_prefix(&self) -> Option<&'static str> {
+        match self {
+            AgentKind::OpenCodeAcp | AgentKind::GenericAcp => Some("opencode_sid"),
+            AgentKind::AgyCli => Some("agy_sid"),
+            AgentKind::CodexCli => Some("codex_sid"),
+            AgentKind::ClaudeBridge => Some("claude_sid"),
+            AgentKind::KiloCli => Some("kilo_sid"),
+            AgentKind::QwenCli => Some("qwen_sid"),
+            AgentKind::KimiCli => Some("kimi_sid"),
+            AgentKind::MiniMaxCli => Some("minimax_sid"),
+            AgentKind::DeepSeekCli => Some("deepseek_sid"),
+            AgentKind::OpenClawCli => Some("openclaw_sid"),
+            AgentKind::HermesCli => Some("hermes_sid"),
+            AgentKind::ZCodeCli => Some("zcode_sid"),
+            AgentKind::DirectLlm | AgentKind::PtyTerminal => None,
+        }
+    }
+
+    pub fn default_provider(&self) -> &'static str {
+        match self {
+            AgentKind::OpenCodeAcp => "opencode",
+            AgentKind::GenericAcp => "acp",
+            AgentKind::DirectLlm => "anthropic",
+            AgentKind::PtyTerminal => "shell",
+            AgentKind::ClaudeBridge => "claude-bridge",
+            AgentKind::AgyCli => "agy",
+            AgentKind::CodexCli => "codex",
+            AgentKind::KiloCli => "kilo",
+            AgentKind::QwenCli => "qwen",
+            AgentKind::KimiCli => "kimi",
+            AgentKind::MiniMaxCli => "minimax",
+            AgentKind::DeepSeekCli => "deepseek",
+            AgentKind::OpenClawCli => "openclaw",
+            AgentKind::HermesCli => "hermes",
+            AgentKind::ZCodeCli => "zcode",
+        }
+    }
+
+    pub fn default_command(&self) -> Option<&'static str> {
+        match self {
+            AgentKind::OpenCodeAcp => Some("opencode acp"),
+            AgentKind::GenericAcp | AgentKind::DirectLlm | AgentKind::PtyTerminal => None,
+            AgentKind::ClaudeBridge => Some("native_glibc"),
+            AgentKind::AgyCli => Some("agy acp"),
+            AgentKind::CodexCli => Some("codex"),
+            AgentKind::KiloCli => Some("kilo acp"),
+            AgentKind::QwenCli => Some("qwen --acp"),
+            AgentKind::KimiCli => Some("kimi acp"),
+            AgentKind::MiniMaxCli => Some("mcode acp"),
+            AgentKind::DeepSeekCli => Some("dsh --profile acp"),
+            AgentKind::OpenClawCli => Some("openclaw acp"),
+            AgentKind::HermesCli => Some("hermes acp"),
+            AgentKind::ZCodeCli => Some("zcode"),
         }
     }
 }
