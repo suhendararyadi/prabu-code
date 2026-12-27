@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Terminal Messages in Chat**: what you and Claude Code say in a session's Terminal tab now also appears in its chat, and is included in handoffs and in what other agents can read. After `/clear` or `/resume` in the terminal, chat continues that same conversation. Other engines will follow.
+
 ### Fixed
 - **Better Context Suggestions**: the composer no longer suggests a session whose last turn failed, offers context again when your own message failed, and lets you tap the name to choose another session.
 - **Repeated Tool Calls**: OpenCode, AGY and other ACP agents recorded the same tool call up to three times. Each call is now recorded once and updated as details arrive.

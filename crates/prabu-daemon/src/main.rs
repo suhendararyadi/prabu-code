@@ -3,6 +3,7 @@ use prabu_box::{
     bootstrap_prefix, parse_target_pkg, refresh_claude_native_wrapper, DEFAULT_PRABU_PKG,
 };
 use prabu_core::{DbHandle, SessionStatus};
+use prabu_daemon::claude_terminal;
 use prabu_daemon::state::KNOWN_SECRET_KEYS;
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
@@ -156,6 +157,16 @@ async fn main() -> Result<()> {
     if token_file.is_none() && !has_env_token {
         tracing::info!("PRABU_HOST_TOKEN generated (ephemeral session)");
     }
+
+    // Terminals closed with the previous daemon, for example by an app update.
+    let state_for_terminals = state.clone();
+    tokio::spawn(async move {
+        for session in state_for_terminals.db.list_sessions(None).await.unwrap_or_default() {
+            if let Err(e) = claude_terminal::sync(&state_for_terminals, &session.id).await {
+                tracing::warn!("could not read the Claude terminal of {}: {e:#}", session.id);
+            }
+        }
+    });
 
     // Periodically reap idle ACP stdio processes to prevent Android LMK pressure.
     let acp_reaper = state.acp.clone();

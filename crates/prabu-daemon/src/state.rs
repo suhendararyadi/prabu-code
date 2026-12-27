@@ -120,6 +120,8 @@ pub struct SessionRuns {
     turns: Arc<Mutex<HashMap<String, ActiveTurn>>>,
     locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     tuis: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Held while terminal transcripts are copied, so that no line is copied twice.
+    pub transcript_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SessionRuns {
@@ -163,7 +165,6 @@ impl SessionRuns {
         self.turns.lock().unwrap().len()
     }
 
-    /// Lock held for as long as an agent process may be running for the session.
     /// Lock for opening the session's agent in a terminal, or `None` while chat is using it.
     /// A finished turn is reported just before its lock is released, so wait that out.
     pub async fn lock_for_terminal(&self, session_id: &str) -> Option<OwnedMutexGuard<()>> {
@@ -175,6 +176,7 @@ impl SessionRuns {
             .ok()
     }
 
+    /// Lock held for as long as an agent process may be running for the session.
     pub fn lock_for(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks
             .lock()
