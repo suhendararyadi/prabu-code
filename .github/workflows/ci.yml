@@ -41,14 +41,15 @@ jobs:
         with:
           distribution: "temurin"
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: Compile resources and Java shell
+      - name: Compile resources, Java shell, and DEX
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           PLATFORM_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
-          mkdir -p build/ci/{res,gen,classes}
+          mkdir -p build/ci/{res,gen,classes,dex}
           "$BUILD_TOOLS/aapt2" compile --dir android/res -o build/ci/res/res.zip
           "$BUILD_TOOLS/aapt2" link -I "$PLATFORM_JAR" --manifest android/AndroidManifest.xml --java build/ci/gen -o build/ci/base.apk build/ci/res/res.zip
           javac --release 11 -classpath "$PLATFORM_JAR" -d build/ci/classes $(find android/src build/ci/gen -name '*.java')
+          "$BUILD_TOOLS/d8" --min-api 28 --lib "$PLATFORM_JAR" --output build/ci/dex $(find build/ci/classes -name '*.class')
