@@ -117,6 +117,12 @@ pub fn build_handoff_context_packet(
     ));
     out.push_str(&format!("- **Goal:** {}\n\n", packet.goal));
 
+    out.push_str(&format!(
+        "This packet is a condensed excerpt. If something is missing, read the source session with \
+         `prabu_session_read` (`session_id`: `{}`, higher `limit` for older events) before asking the user.\n\n",
+        packet.source_session_id
+    ));
+
     if !packet.summary.trim().is_empty() {
         out.push_str("## Summary of Previous Session\n");
         out.push_str(packet.summary.trim());

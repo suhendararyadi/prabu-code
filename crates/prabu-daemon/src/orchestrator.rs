@@ -1,3 +1,4 @@
+use crate::handoff::{digest_session, original_request, truncate_text, written_files};
 use crate::state::{AppState, WsBroadcast};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -66,7 +67,11 @@ pub struct HandoffRequest {
     pub target_command: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    /// Taken from the session's original request when empty.
+    #[serde(default)]
     pub goal: String,
+    /// What the sender adds; a digest of the session history is always appended.
+    #[serde(default)]
     pub summary: String,
     #[serde(default)]
     pub decisions: Vec<String>,
@@ -1324,8 +1329,31 @@ pub async fn handoff_session(
         .await?
         .ok_or_else(|| anyhow!("worktree not found"))?;
 
+    let opening = state.db.list_events_since(source.id.clone(), 0, 50).await?;
+    let recent_events = state.db.list_events(source.id.clone(), 400).await?;
+    let request = original_request(&opening);
+    let instructions = req.next_instructions.trim();
+    let goal = [req.goal.trim(), request.as_deref().unwrap_or(""), instructions]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .unwrap_or("Continue the task")
+        .to_string();
+
+    let mut summary = req.summary.trim().to_string();
+    if summary == req.goal.trim() || summary == instructions {
+        summary.clear();
+    }
+    let digest = digest_session(request.as_deref(), &recent_events);
+    if !digest.is_empty() {
+        if !summary.is_empty() {
+            summary.push_str("\n\n");
+        }
+        summary.push_str("### From the session history\n");
+        summary.push_str(&digest);
+    }
+
     let target_wt = if req.create_worktree && project.is_git {
-        let slug = slugify(&req.goal);
+        let slug = slugify(&goal);
         let suffix = &Uuid::new_v4().to_string()[..6];
         let wt_name = format!("handoff-{slug}-{suffix}");
         let branch = format!("prabu/{wt_name}");
@@ -1358,29 +1386,15 @@ pub async fn handoff_session(
             }
         }
     }
-    let recent_events = state.db.list_events(source.id.clone(), 20).await?;
-    for ev in &recent_events {
-        if let CanonicalEventKind::ToolCall {
-            tool_name, args, ..
-        } = &ev.payload
-        {
-            if tool_name == "write_file" || tool_name == "edit_file" {
-                if let Some(p) = args.get("path").and_then(Value::as_str) {
-                    let s = p.to_string();
-                    if !touched_files.contains(&s) {
-                        touched_files.push(s);
-                    }
-                }
-            }
+    for path in written_files(&recent_events, &source_wt.path) {
+        if !touched_files.contains(&path) {
+            touched_files.push(path);
         }
     }
 
     let git_diff_excerpt = if req.include_diff {
         let mut diff = git::unified_diff(Path::new(&source_wt.path), None).unwrap_or_default();
-        if diff.len() > 4000 {
-            diff.truncate(4000);
-            diff.push_str("\n... [truncated]");
-        }
+        truncate_text(&mut diff, 4000);
         diff
     } else {
         String::new()
@@ -1436,15 +1450,15 @@ pub async fn handoff_session(
         target_session_id: target.id.clone(),
         source_agent: source.agent_kind.as_str().to_string(),
         target_agent: target.agent_kind.as_str().to_string(),
-        goal: req.goal.clone(),
-        summary: req.summary.clone(),
+        goal,
+        summary,
         decisions: req.decisions.clone(),
         touched_files,
         git_diff_excerpt,
-        next_instructions: if req.next_instructions.trim().is_empty() {
-            req.goal.clone()
+        next_instructions: if instructions.is_empty() {
+            "Continue from where the previous session stopped.".into()
         } else {
-            req.next_instructions.clone()
+            instructions.to_string()
         },
         created_at: now,
     };
@@ -1768,10 +1782,7 @@ impl DaemonToolExecutor {
                     .ok_or_else(|| anyhow!("missing path"))?;
                 let target = git::safe_join(&wt_root, rel)?;
                 let mut content = std::fs::read_to_string(&target)?;
-                if content.len() > 24_000 {
-                    content.truncate(24_000);
-                    content.push_str("\n... [truncated]");
-                }
+                truncate_text(&mut content, 24_000);
                 Ok(content)
             }
             "write_file" => {
@@ -1921,10 +1932,7 @@ impl DaemonToolExecutor {
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
-                if text.len() > 16_000 {
-                    text.truncate(16_000);
-                    text.push_str("\n... [truncated]");
-                }
+                truncate_text(&mut text, 16_000);
                 Ok(text)
             }
             "prabu_session_list" => {
@@ -2019,11 +2027,12 @@ fn read_board_excerpts(project_root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for name in ["PLAN.md", "DECISIONS.md", "BOARD.md"] {
         if let Ok(doc) = board::read_board_doc(project_root, name) {
-            let mut content = doc.content;
-            if content.len() > 2000 {
-                content.truncate(2000);
-                content.push_str("\n... [truncated]");
+            // An untouched template says nothing about the project.
+            if board::is_default_doc(name, &doc.content) {
+                continue;
             }
+            let mut content = doc.content;
+            truncate_text(&mut content, 2000);
             out.push((name.to_string(), content));
         }
     }
