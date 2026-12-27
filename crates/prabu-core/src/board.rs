@@ -18,6 +18,13 @@ pub const DEFAULT_DOCS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Whether a board document still holds only its initial template.
+pub fn is_default_doc(name: &str, content: &str) -> bool {
+    DEFAULT_DOCS
+        .iter()
+        .any(|(doc, template)| *doc == name && content.trim() == template.trim())
+}
+
 fn validate_doc_name(name: &str) -> Result<()> {
     if name.is_empty() || !name.ends_with(".md") {
         return Err(anyhow!("board doc name must end with .md"));

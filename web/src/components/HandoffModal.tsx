@@ -102,17 +102,13 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
           task_prompt: mainText,
         });
       } else {
-        const derivedGoal =
-          goal.trim() ||
-          mainText.split("\n")[0].slice(0, 60) ||
-          "Continue task";
         await onSubmitHandoff({
           target_agent_kind: agentKind,
           target_provider: provider.trim(),
           target_model: model.trim(),
           target_command: targetCommand.trim() || undefined,
-          goal: derivedGoal,
-          summary: summary.trim() || derivedGoal,
+          goal: goal.trim(),
+          summary: summary.trim(),
           decisions: decisions
             .split("\n")
             .map((l) => l.trim())
@@ -210,16 +206,16 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
                     <input
                       value={goal}
                       onChange={(e) => setGoal(e.target.value)}
-                      placeholder="Auto-filled from prompt"
+                      placeholder="Taken from the original request if empty"
                     />
                   </label>
                   <label className="field">
-                    <span>Summary</span>
+                    <span>Extra notes (optional)</span>
                     <textarea
                       rows={2}
                       value={summary}
                       onChange={(e) => setSummary(e.target.value)}
-                      placeholder="What is already done…"
+                      placeholder="Session history is added automatically"
                     />
                   </label>
                   <label className="field">

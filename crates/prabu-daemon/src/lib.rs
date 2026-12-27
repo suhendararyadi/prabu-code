@@ -1,6 +1,7 @@
 pub mod api;
 pub mod auth;
 pub mod github;
+pub mod handoff;
 pub mod orchestrator;
 pub mod ota;
 pub mod preview;
@@ -172,7 +173,44 @@ mod tests {
         assert_eq!(handoff_resp.status(), 201);
         let handoff_json: serde_json::Value = handoff_resp.json().await.unwrap();
         assert_eq!(handoff_json["handoff"]["goal"], "Review auth diff");
+        let summary = handoff_json["handoff"]["summary"].as_str().unwrap();
+        assert!(summary.starts_with("Skeleton implemented"));
+        assert!(summary.contains("**Original request:** Implement auth skeleton"));
         let target_id = handoff_json["target_session"]["id"].as_str().unwrap().to_string();
+
+        // A short instruction alone still carries the context of the source session
+        let short: serde_json::Value = http
+            .post(format!("{daemon_url}/api/sessions/{}/handoff", worker.id))
+            .bearer_auth(&tok)
+            .json(&json!({
+                "target_agent_kind": "direct_llm",
+                "target_provider": "mock",
+                "target_model": "mock-v1",
+                "next_instructions": "Lanjutkan"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(short["handoff"]["goal"], "Implement auth skeleton");
+        assert_eq!(short["handoff"]["next_instructions"], "Lanjutkan");
+        let short_target = short["target_session"]["id"].as_str().unwrap().to_string();
+        let packet = db
+            .list_events(short_target, 20)
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|e| match e.payload {
+                prabu_core::CanonicalEventKind::UserMessage { text } => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        assert!(packet.contains("**Original request:** Implement auth skeleton"));
+        assert!(packet.contains(&format!("`session_id`: `{}`", worker.id)));
+        assert!(packet.contains("Auth Worker"), "edited BOARD.md is included");
+        assert!(!packet.contains("# Project Plan"), "untouched PLAN.md is left out");
 
         // 5. Verify shared board updated when spawning worker
         let board_resp = http
