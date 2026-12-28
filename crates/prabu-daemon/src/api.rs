@@ -5,6 +5,7 @@ use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
 use crate::outside;
+use crate::running;
 use crate::state::{terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS};
 use crate::undo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -161,6 +162,8 @@ pub fn build_router(state: AppState) -> Router {
         // Approvals
         .route("/api/approvals", get(list_approvals))
         .route("/api/approvals/:id/resolve", post(resolve_approval))
+        .route("/api/running", get(list_running))
+        .route("/api/running/:pid/stop", post(stop_running))
         // PTY
         .route("/api/pty", get(list_ptys).post(spawn_pty))
         .route("/api/pty/:id", delete(kill_pty))
@@ -1136,7 +1139,8 @@ async fn list_preview_servers_handler(
         }
     }
     let own_ports = state.previews.ports().await;
-    let mut servers = crate::preview::discover_local_servers(daemon_port, &snaps);
+    let listening = tokio::task::spawn_blocking(running::servers).await.unwrap_or_default();
+    let mut servers = crate::preview::discover_local_servers(daemon_port, &listening, &snaps);
     servers.retain(|s| !own_ports.contains(&s.port));
     Json(servers).into_response()
 }
@@ -2310,6 +2314,41 @@ async fn kill_pty(
         return r;
     }
     match state.pty.kill(&id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn list_running(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match running::list(&state).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct StopBody {
+    started: u64,
+}
+
+async fn stop_running(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(pid): AxumPath<i32>,
+    Json(body): Json<StopBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match running::stop(&state, pid, body.started).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::NOT_FOUND, e),
     }

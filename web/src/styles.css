@@ -3511,6 +3511,24 @@ code {
   padding: 2px 14px 15px;
 }
 
+.running-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 12px 11px 14px;
+}
+
+.running-row .set-row-title,
+.running-facts {
+  overflow-wrap: anywhere;
+}
+
+.running-facts {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
 .set-label {
   font-size: 12px;
   font-weight: 500;

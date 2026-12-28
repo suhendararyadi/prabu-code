@@ -286,7 +286,7 @@ pub async fn run_zcode_cli_turn(
             _ = cancel.changed() => {
                 if *cancel.borrow() {
                     cancelled = true;
-                    let _ = child.kill().await;
+                    crate::stop_agent(&mut child).await;
                     break;
                 }
             }

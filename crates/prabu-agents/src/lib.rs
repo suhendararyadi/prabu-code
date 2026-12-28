@@ -174,6 +174,20 @@ pub fn build_handoff_context_packet(
     out
 }
 
+/// Ends an agent together with the commands it is still running. What it started in the
+/// background and cut loose, such as a server, goes on.
+pub(crate) async fn stop_agent(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        let stop = move || {
+            let all = prabu_core::processes::list();
+            let tree = prabu_core::processes::tree(&all, pid as i32);
+            prabu_core::processes::stop(&tree, std::time::Duration::from_secs(2));
+        };
+        let _ = tokio::task::spawn_blocking(stop).await;
+    }
+    let _ = child.kill().await;
+}
+
 /// Lists what a session changed. Empty when it changed nothing.
 pub fn touched_files_section(files: &[String]) -> String {
     const MAX_LISTED: usize = 40;

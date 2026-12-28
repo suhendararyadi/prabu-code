@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Download, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import { api, PkgCatalog, PkgRecord, ToolStatus } from "../api/client";
+import { formatSize } from "../utils/format";
 
 /** The package job that is running, or the last one that ran. */
 export interface PkgJob {
@@ -24,12 +25,6 @@ const STATE_LABEL: Record<ToolStatus["state"], string> = {
   outdated: "Update available",
   installed: "Installed",
 };
-
-function formatSize(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
-}
 
 function formatAge(seconds: number): string {
   if (seconds < 90) return "just now";

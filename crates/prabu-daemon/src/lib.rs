@@ -8,6 +8,7 @@ pub mod orchestrator;
 pub mod ota;
 pub mod outside;
 pub mod preview;
+pub mod running;
 pub mod state;
 pub mod undo;
 

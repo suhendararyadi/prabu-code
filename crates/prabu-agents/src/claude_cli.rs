@@ -556,7 +556,7 @@ pub async fn run_claude_cli_turn(
         tokio::select! {
             changed = cancel_rx.changed() => {
                 if changed.is_ok() && *cancel_rx.borrow() {
-                    let _ = child.kill().await;
+                    crate::stop_agent(&mut child).await;
                     let _ = ev_tx.send(AgentStreamEvent::Finished);
                     return Ok(parser.outcome);
                 }

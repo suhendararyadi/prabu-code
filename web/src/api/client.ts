@@ -466,6 +466,22 @@ export function attachmentUrl(path: string): string {
   return `/api/attachments/${encodeURIComponent(path.split("/").pop() ?? "")}`;
 }
 
+/** An agent, a terminal, or something they started that runs on its own. */
+export interface RunningProgram {
+  pid: number;
+  /** Tells it apart from a later program with the same pid. */
+  started: number;
+  kind: "agent" | "terminal" | "program";
+  name: string;
+  folder: string | null;
+  session_id: string | null;
+  session_title: string | null;
+  working: boolean;
+  memory: number;
+  seconds: number;
+  ports: number[];
+}
+
 export interface PreviewServer {
   port: number;
   url: string;
@@ -650,6 +666,12 @@ export const api = {
       }),
     });
   },
+  listRunning: () => req<RunningProgram[]>("/api/running"),
+  stopRunning: (pid: number, started: number) =>
+    req<{ ok: boolean }>(`/api/running/${pid}/stop`, {
+      method: "POST",
+      body: JSON.stringify({ started }),
+    }),
   listPreviewServers: () => req<PreviewServer[]>("/api/preview/servers"),
   /** The port that shows the dev server on `port` inside the app. */
   openPreview: (port: number) =>

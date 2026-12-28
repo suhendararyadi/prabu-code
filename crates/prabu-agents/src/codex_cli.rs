@@ -561,7 +561,7 @@ pub async fn run_codex_cli_turn(
         let maybe_line = tokio::select! {
             _ = cancel.changed() => {
                 if *cancel.borrow() {
-                    let _ = child.kill().await;
+                    crate::stop_agent(&mut child).await;
                     let _ = stderr_task.await;
                     return Ok(outcome);
                 }

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronRight, FileDiff, FolderOutput, Undo2 } from "lucide-react";
 import { api, CanonicalEvent, FileChange, FilesChanged, OutsideFolder } from "../api/client";
+import { shortPath } from "../utils/format";
 import { DiffLines } from "./MarkdownBody";
 
 const MAX_NAMED = 6;
@@ -191,11 +192,6 @@ export const FileChanges: React.FC<{
     </div>
   );
 };
-
-const shortPath = (path: string) =>
-  path
-    .replace(/^\/data\/(user\/0|data)\/[^/]+\/files\/usr\/home(?=\/|$)/, "~")
-    .replace(/^\/storage\/emulated\/0(?=\/|$)/, "/sdcard");
 
 /** Files that changed outside the project while the agent worked, which Undo leaves alone. */
 export const OutsideChanges: React.FC<{

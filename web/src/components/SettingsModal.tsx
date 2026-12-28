@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  Activity,
   Cpu,
   Download,
   KeyRound,
@@ -25,9 +26,10 @@ import {
 import { KeyStatuses } from "../api/keys";
 import { SettingsEngines } from "./SettingsEngines";
 import { SettingsKeys } from "./SettingsKeys";
+import { SettingsRunning } from "./SettingsRunning";
 import { PkgJob, ToolsPanel } from "./ToolsPanel";
 
-export type SettingsTab = "engines" | "keys" | "tools" | "system";
+export type SettingsTab = "engines" | "keys" | "tools" | "running" | "system";
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
@@ -366,6 +368,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Wrench size={14} /> Tools
           </button>
+          <button className={tab === "running" ? "active" : ""} onClick={() => setTab("running")}>
+            <Activity size={14} /> Running
+          </button>
           <button
             className={tab === "system" ? "active" : ""}
             onClick={() => setTab("system")}
@@ -524,6 +529,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === "tools" && (
             <ToolsPanel job={pkgJob} logs={pkgLogs} doneTick={pkgDoneTick} onRun={onRunPkgJob} />
           )}
+
+          {tab === "running" && <SettingsRunning />}
 
           {tab === "system" && (
             <div className="settings-stack">
