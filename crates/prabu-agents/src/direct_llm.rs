@@ -743,6 +743,7 @@ mod tests {
             history: vec![],
             max_turns: 4,
             resume_session_id: None,
+            options: vec![],
         };
         run_direct_llm_turn(&req, tx, Arc::new(MockExec), crx)
             .await

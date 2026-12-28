@@ -446,6 +446,14 @@ fn write_mcp_config(req: &AgentTurnRequest) -> Option<TempFileGuard> {
     }
 }
 
+/// Protects the user's Claude Pro/Max/Team subscription from an accidental API key override.
+pub(crate) fn set_claude_env(cmd: &mut Command, prefix_dir: Option<&Path>, env: &[(String, String)]) {
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    if find_claude_credentials(prefix_dir, env) {
+        cmd.env_remove("ANTHROPIC_API_KEY");
+    }
+}
+
 /// Runs one streaming turn against Anthropic's official unmodified Claude Code CLI
 /// (`-p --output-format stream-json --verbose --include-partial-messages`) with
 /// session continuity (`--resume`), live delta streaming, and `prabu-ctl mcp` tools.
@@ -487,6 +495,9 @@ pub async fn run_claude_cli_turn(
     if !model.is_empty() && model != "default" {
         cmd.args(["--model", model]);
     }
+    if let Some(effort) = req.option("effort") {
+        cmd.args(["--effort", effort]);
+    }
 
     let preamble = req.system_preamble.trim();
     if !preamble.is_empty() {
@@ -498,17 +509,7 @@ pub async fn run_claude_cli_turn(
         cmd.arg("--mcp-config").arg(&guard.0);
     }
 
-    let has_oauth_creds = find_claude_credentials(req.prefix_dir.as_deref(), &req.extra_env);
-    for (k, v) in &req.extra_env {
-        if has_oauth_creds && k == "ANTHROPIC_API_KEY" {
-            continue;
-        }
-        cmd.env(k, v);
-    }
-    // Protect user's Claude Pro/Max/Team OAuth subscription from accidental API key override.
-    if has_oauth_creds {
-        cmd.env_remove("ANTHROPIC_API_KEY");
-    }
+    set_claude_env(&mut cmd, req.prefix_dir.as_deref(), &req.extra_env);
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -637,6 +638,7 @@ mod tests {
             history: vec![],
             max_turns: 12,
             resume_session_id: None,
+            options: vec![],
         }
     }
 

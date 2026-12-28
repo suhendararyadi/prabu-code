@@ -4,6 +4,17 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Models and Effort From Every Engine**: the list of models, their effort levels and the agent's modes now come from the engine itself, in one format. Claude Code, Codex and every ACP agent (OpenCode, AGY, Kimi, Qwen and others) report what your own account can use. Effort now also works for Claude Code.
+- **Last Choice for New Chats**: a new chat starts with the model and effort you last chose for that engine. Permission modes are never carried over.
+
+### Fixed
+- **Forgotten Effort and Mode**: OpenCode, AGY and other ACP agents went back to their default effort and mode when they were restarted after 10 idle minutes.
+- **Choices Made While an Agent Works**: they no longer wait for the turn to end, and apply from the next message.
+- **Finished Too Early**: a chat was shown as done just before the agent was free again, so opening its terminal at that moment could fail.
+
 ## [1.3.1] - 2026-12-27
 
 ### Added

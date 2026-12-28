@@ -8,13 +8,11 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 const VALID_SANDBOX_MODES: &[&str] = &["danger-full-access", "workspace-write", "read-only"];
-const VALID_REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 #[derive(Debug, Clone)]
 pub struct CodexCliOptions {
     pub resume_session_id: Option<String>,
     pub sandbox_mode: String,
-    pub reasoning_effort: Option<String>,
 }
 
 impl Default for CodexCliOptions {
@@ -22,7 +20,6 @@ impl Default for CodexCliOptions {
         Self {
             resume_session_id: None,
             sandbox_mode: "workspace-write".into(),
-            reasoning_effort: None,
         }
     }
 }
@@ -78,17 +75,6 @@ fn validate_sandbox_mode(raw: &str) -> &'static str {
         .copied()
         .find(|m| *m == trimmed)
         .unwrap_or("workspace-write")
-}
-
-fn validate_effort(raw: Option<&str>) -> Option<&'static str> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    VALID_REASONING_EFFORTS
-        .iter()
-        .copied()
-        .find(|e| *e == trimmed)
 }
 
 fn sanitize_thread_id(raw: &str) -> Option<String> {
@@ -445,9 +431,9 @@ pub fn build_codex_exec_args(
         args.push(req.model.trim().to_string());
     }
 
-    if let Some(eff) = validate_effort(opts.reasoning_effort.as_deref()) {
+    if let Some(eff) = req.option("effort") {
         args.push("-c".to_string());
-        args.push(format!("model_reasoning_effort=\"{eff}\""));
+        args.push(format!("model_reasoning_effort=\"{}\"", escape_toml_string(eff)));
     }
 
     if let Some(ctl) = &req.prabu_ctl_path {
@@ -478,6 +464,15 @@ pub fn build_codex_exec_args(
     args
 }
 
+/// A ChatGPT sign-in is used instead of a saved API key.
+pub(crate) fn set_codex_env(cmd: &mut Command, prefix_dir: Option<&Path>, env: &[(String, String)]) {
+    cmd.envs(env.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v)));
+    if has_codex_oauth_auth(env, prefix_dir) {
+        cmd.env_remove("OPENAI_API_KEY");
+        cmd.env_remove("CODEX_API_KEY");
+    }
+}
+
 pub async fn run_codex_cli_turn(
     req: &AgentTurnRequest,
     opts: CodexCliOptions,
@@ -499,20 +494,11 @@ pub async fn run_codex_cli_turn(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let oauth_present = has_codex_oauth_auth(&req.extra_env, req.prefix_dir.as_deref());
-    for (k, v) in &req.extra_env {
-        if oauth_present && (k == "OPENAI_API_KEY" || k == "CODEX_API_KEY") {
-            continue;
+    set_codex_env(&mut cmd, req.prefix_dir.as_deref(), &req.extra_env);
+    if !has_codex_oauth_auth(&req.extra_env, req.prefix_dir.as_deref()) {
+        if let Some(key) = req.secrets.get("OPENAI_API_KEY").filter(|v| !v.is_empty()) {
+            cmd.env("OPENAI_API_KEY", key);
         }
-        if !v.is_empty() {
-            cmd.env(k, v);
-        }
-    }
-    if oauth_present {
-        cmd.env_remove("OPENAI_API_KEY");
-        cmd.env_remove("CODEX_API_KEY");
-    } else if let Some(key) = req.secrets.get("OPENAI_API_KEY").filter(|v| !v.is_empty()) {
-        cmd.env("OPENAI_API_KEY", key);
     }
 
     let mut child = cmd
@@ -648,6 +634,7 @@ mod tests {
             resume_session_id: None,
             history: vec![],
             max_turns: 4,
+            options: vec![("effort".into(), "high".into())],
         }
     }
 
@@ -772,7 +759,6 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "cached
         let opts = CodexCliOptions {
             resume_session_id: Some("thr-prev-12".into()),
             sandbox_mode: "workspace-write".into(),
-            reasoning_effort: Some("high".into()),
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (_ctx, crx) = watch::channel(false);

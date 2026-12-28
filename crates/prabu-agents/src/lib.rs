@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod claude_cli;
 pub mod codex_cli;
 pub mod direct_llm;
+pub mod options;
 pub mod zcode_cli;
 
 pub use acp::{AcpConfigOption, AcpManager, AcpOptionChoice, AcpSessionInfo};
@@ -34,6 +35,17 @@ pub struct AgentTurnRequest {
     pub history: Vec<HistoryTurn>,
     pub max_turns: usize,
     pub resume_session_id: Option<String>,
+    /// Saved choices such as `effort` and `mode`; other names are the engine's own.
+    pub options: Vec<(String, String)>,
+}
+
+impl AgentTurnRequest {
+    pub fn option(&self, name: &str) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|(k, v)| k == name && !v.is_empty())
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

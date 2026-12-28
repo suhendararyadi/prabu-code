@@ -1,4 +1,5 @@
 use crate::claude_terminal;
+use crate::engine_options;
 use crate::handoff::{
     context_packet, digest_session, files_modified_since, is_brief, original_request, shorten_strings,
     truncate_text, written_files,
@@ -308,7 +309,7 @@ pub async fn start_turn(
         history = history[history.len() - 20..].to_vec();
     }
 
-    let req = build_agent_request(&state, &session, &worktree, &project, prompt, history).await;
+    let mut req = build_agent_request(&state, &session, &worktree, &project, prompt, history).await;
 
     let (turn_id, cancel_rx) = state.runs.begin_turn(&session_id);
     if let Err(e) =
@@ -475,7 +476,11 @@ pub async fn start_turn(
                         )
                         .await;
                     }
-                    let _ = set_session_status(&state_for_stream, &sid_for_stream, st, None).await;
+                    // The end of a turn is announced below, once the agent is free again.
+                    if st != SessionStatus::Done {
+                        let _ =
+                            set_session_status(&state_for_stream, &sid_for_stream, st, None).await;
+                    }
                 }
                 AgentStreamEvent::Notice { level, text } => {
                     flush_buffers(&state_for_stream, &sid_for_stream, &mut think_buf, &mut text_buf)
@@ -512,13 +517,13 @@ pub async fn start_turn(
     });
 
     let agent_kind = session.agent_kind.clone();
-    let auto_approve = session.auto_approve;
     let state_done = state.clone();
     let sid_done = session_id.clone();
 
     tokio::spawn(async move {
         // Wait for the previous agent process to exit before resuming its conversation.
         let _run = state_done.runs.lock_for(&sid_done).lock_owned().await;
+        engine_options::update_request(&state_done, &mut req).await;
         if state_done.close_agent_tuis(&sid_done) > 0 || closed_terminal {
             let _ = ev_tx.send(AgentStreamEvent::Notice {
                 level: "info".into(),
@@ -527,7 +532,7 @@ pub async fn start_turn(
             });
         }
 
-        let run_res = match agent_kind {
+        let run_res = match &agent_kind {
             _ if *cancel_rx.borrow() => Ok(()),
             k if k.is_acp() => {
                 state_done
@@ -600,38 +605,11 @@ pub async fn start_turn(
                         let t = s.trim();
                         !t.is_empty() && t != "default"
                     });
-                let sandbox_mode = match state_done
-                    .db
-                    .get_setting(format!("codex_sandbox:{sid_done}"))
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    Some(v) => v,
-                    None => {
-                        let profile = state_done
-                            .db
-                            .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
-                            .await
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default();
-                        crate::state::default_codex_sandbox_for_profile(&profile, auto_approve)
-                            .into()
-                    }
-                };
-                let reasoning_effort = state_done
-                    .db
-                    .get_setting(format!("codex_effort:{sid_done}"))
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty());
+                let sandbox_mode =
+                    engine_options::native_mode(&state_done, &agent_kind, Some(&session)).await;
                 let opts = CodexCliOptions {
                     resume_session_id: stored_sid.clone(),
                     sandbox_mode: sandbox_mode.clone(),
-                    reasoning_effort: reasoning_effort.clone(),
                 };
                 match codex_cli::run_codex_cli_turn(&req, opts, ev_tx.clone(), cancel_rx.clone())
                     .await
@@ -644,7 +622,6 @@ pub async fn start_turn(
                         let retry_opts = CodexCliOptions {
                             resume_session_id: None,
                             sandbox_mode,
-                            reasoning_effort,
                         };
                         match codex_cli::run_codex_cli_turn(
                             &req,
@@ -689,26 +666,8 @@ pub async fn start_turn(
                     .ok()
                     .flatten()
                     .filter(|s| !s.trim().is_empty());
-                let perm_mode = match state_done
-                    .db
-                    .get_setting(format!("claude_mode:{sid_done}"))
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    Some(v) => v,
-                    None => {
-                        let profile = state_done
-                            .db
-                            .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
-                            .await
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default();
-                        crate::state::default_claude_mode_for_profile(&profile, auto_approve).into()
-                    }
-                };
+                let perm_mode =
+                    engine_options::native_mode(&state_done, &agent_kind, Some(&session)).await;
                 let opts = ClaudeCliOptions {
                     resume_session_id: stored_sid.clone(),
                     permission_mode: perm_mode.clone(),
@@ -772,6 +731,9 @@ pub async fn start_turn(
             status = SessionStatus::Error;
         }
 
+        if agent_kind.is_acp() {
+            engine_options::keep_agent_changes(&state_done, &sid_done, &req).await;
+        }
         if state_done.runs.finish_turn(&sid_done, turn_id) {
             let _ = set_session_status(&state_done, &sid_done, status, Some(true)).await;
         }
@@ -1152,6 +1114,7 @@ pub async fn build_agent_request(
         prompt,
         provider: session.provider.clone(),
         model: session.model.clone(),
+        options: engine_options::saved_options(state, session).await.into_iter().collect(),
         command: session.command.clone(),
         system_preamble: board_preamble,
         secrets,
@@ -1237,12 +1200,12 @@ pub async fn set_acp_option(
         }
     };
 
-    let is_model = config_id == "model"
-        || info
-            .config_options
-            .iter()
-            .any(|o| o.id == config_id && o.category == "model");
-    if is_model {
+    let name = engine_options::option_name(&info.config_options, config_id);
+    if name != "model" {
+        if let Some(session) = state.db.get_session(session_id.to_string()).await? {
+            engine_options::save_option(state, &session, name, value).await?;
+        }
+    } else {
         let _ = state
             .db
             .update_session_model(session_id.to_string(), None, value.to_string())

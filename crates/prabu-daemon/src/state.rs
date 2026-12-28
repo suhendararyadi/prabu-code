@@ -161,6 +161,10 @@ impl SessionRuns {
         }
     }
 
+    pub fn is_active(&self, session_id: &str) -> bool {
+        self.turns.lock().unwrap().contains_key(session_id)
+    }
+
     pub fn active_count(&self) -> usize {
         self.turns.lock().unwrap().len()
     }
@@ -168,7 +172,7 @@ impl SessionRuns {
     /// Lock for opening the session's agent in a terminal, or `None` while chat is using it.
     /// A finished turn is reported just before its lock is released, so wait that out.
     pub async fn lock_for_terminal(&self, session_id: &str) -> Option<OwnedMutexGuard<()>> {
-        if self.turns.lock().unwrap().contains_key(session_id) {
+        if self.is_active(session_id) {
             return None;
         }
         tokio::time::timeout(Duration::from_secs(2), self.lock_for(session_id).lock_owned())
