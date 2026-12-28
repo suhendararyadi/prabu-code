@@ -553,6 +553,9 @@ impl AcpManager {
                 while let Ok(Some(line)) = r.next_line().await {
                     if !line.trim().is_empty() {
                         tracing::debug!("acp stderr: {line}");
+                        if is_info_log(&line) {
+                            continue;
+                        }
                         if let Ok(guard) = sink_ref.lock() {
                             if let Some(ev) = guard.as_ref() {
                                 let _ = ev.send(AgentStreamEvent::Notice {
@@ -1658,6 +1661,19 @@ pub fn split_command(cmd: &str) -> Vec<String> {
     out
 }
 
+/// Whether an agent only logs what it is doing, in the format of Google's programs, for example
+/// `I1229 05:54:56.125586       1 server.go:64] Started`. Early lines have "ERROR" before that.
+fn is_info_log(line: &str) -> bool {
+    let line = line.trim_start();
+    let line = line.strip_prefix("ERROR: logging before google.Init: ").unwrap_or(line);
+    let Some((date, rest)) = line.strip_prefix('I').and_then(|rest| rest.split_once(' ')) else {
+        return false;
+    };
+    date.len() == 4
+        && date.bytes().all(|b| b.is_ascii_digit())
+        && rest.starts_with(|c: char| c.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1714,6 +1730,21 @@ mod tests {
             history: vec![],
             max_turns: 4,
             options: vec![],
+        }
+    }
+
+    #[test]
+    fn info_logs_are_not_for_the_chat() {
+        let early = "ERROR: logging before google.Init: I1229 05:54:56.125586       1 server_zerog.go:64] Initialized Android local timezone to Asia/Jakarta";
+        assert!(is_info_log(early));
+        assert!(is_info_log("I1229 05:54:56.125586       1 server.go:64] Started"));
+        for line in [
+            "ERROR: logging before google.Init: E1229 05:54:56.125586       1 auth.go:7] Not signed in",
+            "W1229 05:54:56.125586       1 quota.go:7] Almost used up",
+            "ERROR: no such model",
+            "I cannot find the config",
+        ] {
+            assert!(!is_info_log(line), "{line}");
         }
     }
 
