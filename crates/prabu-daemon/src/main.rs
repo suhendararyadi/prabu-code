@@ -2,8 +2,9 @@ use anyhow::Result;
 use prabu_box::{
     bootstrap_prefix, parse_target_pkg, refresh_claude_native_wrapper, DEFAULT_PRABU_PKG,
 };
+use prabu_core::storage::back_up_daily;
 use prabu_core::{DbHandle, SessionStatus};
-use prabu_daemon::claude_terminal;
+use prabu_daemon::{claude_terminal, orchestrator};
 use prabu_daemon::state::KNOWN_SECRET_KEYS;
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
@@ -134,6 +135,12 @@ async fn main() -> Result<()> {
         std::env::remove_var(key);
     }
 
+    match orchestrator::close_interrupted_turns(&state).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("closed {n} turn(s) cut off by the last shutdown"),
+        Err(e) => tracing::warn!("could not close interrupted turns: {e:#}"),
+    }
+
     // Wire OSC 7501 status updates from PTY sessions back into SQLite + WebSocket feed.
     let state_for_pty = state.clone();
     let rt_handle = tokio::runtime::Handle::current();
@@ -164,6 +171,23 @@ async fn main() -> Result<()> {
         for session in state_for_terminals.db.list_sessions(None).await.unwrap_or_default() {
             if let Err(e) = claude_terminal::sync(&state_for_terminals, &session.id).await {
                 tracing::warn!("could not read the Claude terminal of {}: {e:#}", session.id);
+            }
+        }
+    });
+
+    let db_path = data_dir.join("prabu.db");
+    tokio::spawn(async move {
+        // Opening the app comes first.
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+        loop {
+            interval.tick().await;
+            let path = db_path.clone();
+            match tokio::task::spawn_blocking(move || back_up_daily(&path)).await {
+                Ok(Ok(Some(file))) => tracing::info!("backed up the database to {}", file.display()),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => tracing::error!("database backup failed: {e:#}"),
+                Err(e) => tracing::error!("database backup stopped: {e}"),
             }
         }
     });

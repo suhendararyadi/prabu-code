@@ -21,10 +21,11 @@ We will acknowledge reports within **72 hours** and coordinate disclosure once a
 
 ## Security Model Overview
 
-- **Loopback-Only Local Daemon**: `prabu-daemon` binds exclusively to `127.0.0.1:45207`. All `/api/*` and `/ws/*` routes require a per-install 256-bit random token and enforce `Host` / `Origin` checks against DNS rebinding and CSRF.
+- **Loopback-Only Local Daemon**: `prabu-daemon` binds exclusively to `127.0.0.1:45207`. All `/api/*` and `/ws/*` routes require a per-install 256-bit random token and enforce `Host` / `Origin` checks against DNS rebinding and CSRF. The token is only accepted as a header or query parameter. The one cookie the daemon sets opens saved chat images and nothing else, because browsers send cookies to every port of a host.
+- **Isolated Preview**: each previewed dev server is shown from a loopback port of its own. To the WebView that is another origin, so its scripts cannot read the app's page, storage or token.
 - **Limited Agent Tokens**: Agents and terminals receive a per-session token that only opens the routes behind the `prabu_*` tools and `prabu-open-url`, never the daemon's master token. This limits accidental leaks and misuse, but it is not a sandbox: every process runs under the app's single Android UID and can read the app's private files, including the master token.
 - **API Keys per Engine**: Engines tied to one provider receive only that provider's saved key. Engines that support many providers, and terminals opened by the user, receive all saved keys.
-- **Capability-Gated WebView Bridge**: Every `@JavascriptInterface` method on `PrabuHost` requires a per-launch random capability token injected only on the loopback origin.
+- **Capability-Gated WebView Bridge**: Every `@JavascriptInterface` method on `PrabuHost` requires a per-launch random capability token. It is passed in the address of the app's own page and injected into its main frame only, since embedded pages can see `PrabuHost` too.
 - **Encrypted Secret Storage**: User API keys are encrypted at rest via `AndroidKeyStore` (`AES-256-GCM`) and are never logged or written to project files.
 - **Verified OTA Updates**:
   - Web Hot-OTA `.tar.gz` bundles require an exact 64-char SHA-256 match and reject path traversal (`..`, absolute paths), symlinks, hardlinks, and special files before staging.

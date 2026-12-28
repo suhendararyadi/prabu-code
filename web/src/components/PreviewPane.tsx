@@ -38,6 +38,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [subPath, setSubPath] = useState("/");
   const [designMode, setDesignMode] = useState(false);
   const [useProxy, setUseProxy] = useState(true);
+  // Where the daemon shows the dev server. A page there is another origin than this app.
+  const [proxy, setProxy] = useState<{ target: number; origin: string } | null>(null);
+  const [proxyError, setProxyError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [loading, setLoading] = useState(false);
 
@@ -63,25 +66,48 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   }, [visible, refreshServers]);
 
-  const sendDesignMode = useCallback((enabled: boolean) => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    try {
-      win.postMessage({ type: "prabu:design-mode", enabled }, window.location.origin);
-    } catch {
-      // ignore cross-origin direct mode
-    }
-  }, []);
+  // Asked again on every reload: the address is gone after the daemon restarts.
+  useEffect(() => {
+    if (activePort === null || !useProxy) return;
+    let cancelled = false;
+    setProxyError("");
+    api
+      .openPreview(activePort)
+      .then(({ port }) => {
+        if (!cancelled) setProxy({ target: activePort, origin: `http://127.0.0.1:${port}` });
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setProxy(null);
+        setProxyError(e instanceof Error ? e.message : "The preview could not be opened");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePort, useProxy, reloadKey]);
+
+  const proxyOrigin = useProxy && proxy?.target === activePort ? proxy.origin : null;
+
+  const sendDesignMode = useCallback(
+    (enabled: boolean) => {
+      if (!proxyOrigin) return;
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: "prabu:design-mode", enabled },
+        proxyOrigin
+      );
+    },
+    [proxyOrigin]
+  );
 
   useEffect(() => {
-    if (useProxy) {
-      sendDesignMode(designMode);
-    }
-  }, [designMode, useProxy, sendDesignMode]);
+    sendDesignMode(designMode);
+  }, [designMode, sendDesignMode]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      if (e.origin !== window.location.origin) return;
+      // Only the page being shown, and only while picking an element.
+      if (!designMode || e.origin !== proxyOrigin) return;
+      if (e.source !== iframeRef.current?.contentWindow) return;
       if (e.data?.type !== "prabu:element-picked" || !e.data.element) return;
       const el = e.data.element as PickedElement;
       const styleLines = Object.entries(el.styles || {})
@@ -106,7 +132,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [activePort, onQuoteToAgent, onNotice]);
+  }, [activePort, designMode, proxyOrigin, onQuoteToAgent, onNotice]);
 
   const connectPort = (rawPort?: string) => {
     const p = Number((rawPort ?? portDraft).replace(/[^\d]/g, ""));
@@ -119,11 +145,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     setReloadKey((k) => k + 1);
   };
 
-  const iframeSrc = activePort
-    ? useProxy
-      ? api.previewProxyUrl(activePort, subPath)
-      : `http://127.0.0.1:${activePort}/${subPath.replace(/^\/+/, "")}`
-    : "";
+  const pageOrigin = useProxy ? proxyOrigin : `http://127.0.0.1:${activePort}`;
 
   return (
     <div className="preview-pane">
@@ -195,7 +217,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 return !p;
               });
             }}
-            title={useProxy ? "Proxied same-origin (supports Design Mode)" : "Direct loopback iframe"}
+            title={useProxy ? "Through Prabu Code (supports Design Mode)" : "Straight from the dev server"}
           >
             {useProxy ? "Proxy" : "Direct"}
           </button>
@@ -248,18 +270,22 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <TerminalSquare size={14} /> Open Terminal
           </button>
         </div>
+      ) : !pageOrigin ? (
+        <div className="preview-empty">
+          <p className="muted-label" role="status">
+            {proxyError || "Opening the preview…"}
+          </p>
+        </div>
       ) : (
         <iframe
           key={`${activePort}-${useProxy ? "p" : "d"}-${reloadKey}`}
           ref={iframeRef}
           className="preview-iframe"
-          src={iframeSrc}
+          src={`${pageOrigin}/${subPath.replace(/^\/+/, "")}`}
           title={`Preview 127.0.0.1:${activePort}`}
           sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
           onLoad={() => {
-            if (useProxy && designMode) {
-              sendDesignMode(true);
-            }
+            if (designMode) sendDesignMode(true);
           }}
         />
       )}

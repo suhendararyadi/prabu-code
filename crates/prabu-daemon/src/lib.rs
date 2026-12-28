@@ -17,7 +17,10 @@ pub use state::{AppState, WsBroadcast};
 mod tests {
     use super::*;
     use chrono::Utc;
-    use prabu_core::{git, AgentKind, DbHandle, Project, Session, SessionStatus, Worktree};
+    use prabu_core::{
+        git, AgentKind, ApprovalItem, CanonicalEvent, CanonicalEventKind, DbHandle, Project, Session,
+        SessionStatus, Worktree,
+    };
     use prabu_pty::PtyManager;
     use serde_json::json;
     use std::process::Command;
@@ -2547,27 +2550,193 @@ for line in sys.stdin:
         assert_eq!(fetched.headers().get("content-type").unwrap(), "image/png");
         assert!(!fetched.bytes().await.unwrap().is_empty());
 
-        // 3. Preview proxy rewrites HTML and blocks self-port
-        let bad_port = http
-            .get(format!("{daemon_url}/api/preview/proxy/{daemon_port}/"))
-            .bearer_auth(&tok)
+        // The page loads saved images with a cookie, which opens nothing else.
+        let exchanged = http
+            .post(format!("{daemon_url}/api/auth/session"))
+            .json(&serde_json::json!({ "token": tok }))
             .send()
             .await
             .unwrap();
-        assert_eq!(bad_port.status(), 400);
+        let cookies: Vec<_> = exchanged.headers().get_all("set-cookie").iter().collect();
+        let image_cookie = cookies[0].to_str().unwrap();
+        assert!(!image_cookie.contains(&tok));
+        assert!(image_cookie.contains("Path=/api/attachments;"));
+        let image_cookie = image_cookie.split(';').next().unwrap();
+        let host_cookie = format!("prabu_session={tok}");
+        let status = |path: String, cookie: String| {
+            let request = http.get(format!("{daemon_url}{path}")).header("cookie", cookie);
+            async move { request.send().await.unwrap().status().as_u16() }
+        };
+        let image = format!("/api/attachments/{file_name}");
+        assert_eq!(status(image.clone(), image_cookie.into()).await, 200);
+        assert_eq!(status(image, "prabu_images=wrong".into()).await, 401);
+        for path in ["/api/info", "/api/sessions"] {
+            assert_eq!(status(path.into(), image_cookie.into()).await, 401);
+            assert_eq!(status(path.into(), host_cookie.clone()).await, 401);
+        }
 
-        let proxied = http
-            .get(format!("{daemon_url}/api/preview/proxy/{preview_port}/"))
-            .bearer_auth(&tok)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(proxied.status(), 200);
-        let body = proxied.text().await.unwrap();
-        assert!(body.contains(&format!("<base href=\"/api/preview/proxy/{preview_port}/\">")));
-        assert!(body.contains("prabu:design-mode"));
+        // 3. The preview has a port of its own, and never shows the daemon.
+        let open_preview = |port: u16| {
+            http.post(format!("{daemon_url}/api/preview/open"))
+                .bearer_auth(&tok)
+                .json(&serde_json::json!({ "port": port }))
+                .send()
+        };
+        assert_eq!(open_preview(daemon_port).await.unwrap().status(), 400);
+        let opened: serde_json::Value =
+            open_preview(preview_port).await.unwrap().json().await.unwrap();
+        let shown_on = opened["port"].as_u64().unwrap();
+        assert_ne!(shown_on as u16, daemon_port);
+        let page = http.get(format!("http://127.0.0.1:{shown_on}/")).send().await.unwrap();
+        assert!(page.text().await.unwrap().contains("Hello Preview"));
 
         server.abort();
         preview_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn turns_cut_off_by_a_restart_and_long_histories() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tok = "c".repeat(64);
+        let db = DbHandle::open(&dir.path().join("prabu.db")).unwrap();
+        let auth = AuthState::load_or_generate(None, Some(tok.clone()), "127.0.0.1".into()).unwrap();
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            dir.path().join("data"),
+            dir.path().join("prefix"),
+            dir.path().join("web"),
+            *prabu_box::DEFAULT_PRABU_PKG,
+            format!("http://{addr}"),
+            None,
+            3,
+        );
+        db.insert_project(Project {
+            id: "p".into(),
+            name: "p".into(),
+            root_path: "/".into(),
+            is_git: false,
+            default_branch: "main".into(),
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        db.insert_worktree(Worktree {
+            id: "w".into(),
+            project_id: "p".into(),
+            name: "main".into(),
+            path: "/".into(),
+            branch: "main".into(),
+            is_main: true,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+        for (id, status) in [
+            ("working", SessionStatus::Working),
+            ("blocked", SessionStatus::Blocked),
+            ("done", SessionStatus::Done),
+        ] {
+            db.insert_session(Session {
+                id: id.into(),
+                project_id: "p".into(),
+                worktree_id: "w".into(),
+                parent_session_id: None,
+                handoff_from_session_id: None,
+                title: id.into(),
+                agent_kind: AgentKind::ClaudeBridge,
+                provider: String::new(),
+                model: String::new(),
+                command: None,
+                status,
+                unread: false,
+                auto_approve: false,
+                pty_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+        }
+        db.insert_approval(ApprovalItem {
+            id: "a".into(),
+            session_id: "blocked".into(),
+            tool_name: "bash".into(),
+            summary: "ls".into(),
+            args: json!({}),
+            status: "pending".into(),
+            created_at: Utc::now(),
+            resolved_at: None,
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(orchestrator::close_interrupted_turns(&state).await.unwrap(), 2);
+        for id in ["working", "blocked"] {
+            let session = db.get_session(id.into()).await.unwrap().unwrap();
+            assert_eq!(session.status, SessionStatus::Idle);
+            assert!(session.unread);
+            assert_eq!(db.list_events(id.into(), 10).await.unwrap().len(), 1);
+        }
+        let done = db.get_session("done".into()).await.unwrap().unwrap();
+        assert_eq!(done.status, SessionStatus::Done);
+        assert!(db.list_events("done".into(), 10).await.unwrap().is_empty());
+        assert!(db.list_approvals(true).await.unwrap().is_empty());
+        assert_eq!(orchestrator::close_interrupted_turns(&state).await.unwrap(), 0);
+
+        // Older messages come page by page.
+        for i in 1..=30 {
+            let text = format!("message {i}");
+            db.append_event("done".into(), CanonicalEventKind::AssistantMessage { text })
+                .await
+                .unwrap();
+        }
+        let state_srv = state.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, build_router(state_srv)).await.unwrap();
+        });
+        let http = reqwest::Client::new();
+        let page = |query: &str| {
+            let request = http
+                .get(format!("http://{addr}/api/sessions/done/events?{query}"))
+                .bearer_auth(&tok);
+            async move {
+                let events: Vec<CanonicalEvent> =
+                    request.send().await.unwrap().json().await.unwrap();
+                events.iter().map(|e| e.seq).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(page("limit=10").await, (21..=30).collect::<Vec<_>>());
+        assert_eq!(page("limit=15&before_seq=21").await, (6..=20).collect::<Vec<_>>());
+        assert_eq!(page("limit=15&before_seq=6").await, (1..=5).collect::<Vec<_>>());
+        assert!(page("limit=15&before_seq=1").await.is_empty());
+
+        // A page that falls behind is told to load what it missed.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let upgrade = format!(
+            "GET /ws/events?token={tok} HTTP/1.1\r\nHost: {addr}\r\nConnection: Upgrade\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        socket.write_all(upgrade.as_bytes()).await.unwrap();
+        while state.event_tx.receiver_count() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        for _ in 0..3000 {
+            state.emit(WsBroadcast::BoardUpdated { project_id: "p".into(), doc: "PLAN.md".into() });
+        }
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !String::from_utf8_lossy(&seen).contains(r#"{"type":"resync"}"#) {
+            let read = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut buf));
+            let n = read.await.expect("no resync message").unwrap();
+            assert_ne!(n, 0);
+            seen.extend_from_slice(&buf[..n]);
+        }
+        server.abort();
     }
 }

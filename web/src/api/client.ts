@@ -247,6 +247,8 @@ export interface DaemonInfo {
   engines?: NativeEngineStatus[];
   max_workers: number;
   secrets: Record<string, { configured: boolean; hint: string }>;
+  /** Set when the chat database was damaged and had to be replaced. */
+  recovery_notice?: string | null;
 }
 
 export interface OtaAppArtifact {
@@ -345,7 +347,9 @@ export type WsMessage =
   | { type: "board_updated"; project_id: string; doc: string }
   | { type: "pkg_log"; job_id: string; line: string; done: boolean; error: string | null }
   | { type: "open_external_url"; url: string }
-  | ({ type: "ota_progress" } & OtaProgressEvent);
+  | ({ type: "ota_progress" } & OtaProgressEvent)
+  /** Messages were skipped because the page was too slow to take them. */
+  | { type: "resync" };
 
 declare global {
   interface Window {
@@ -362,7 +366,6 @@ declare global {
       canInstallApks?: (cap: string) => boolean;
       hasVoiceDictation?: (cap: string) => boolean;
       startVoiceDictation?: (cap: string, languageTag: string) => boolean;
-      getCapabilityToken?: () => string;
     };
     __PRABU_TOKEN__?: string;
     __PRABU_CAP__?: string;
@@ -426,6 +429,21 @@ export function getHostToken(): string | null {
     return fromUrl;
   }
   return sessionStorage.getItem("prabu_token");
+}
+
+/**
+ * The key to `PrabuHost`. Every frame can see that object, previewed pages too, so Android
+ * passes the key in this page's address instead of offering it there.
+ */
+export function hostCap(): string {
+  if (window.__PRABU_CAP__) return window.__PRABU_CAP__;
+  const fromUrl = new URLSearchParams(window.location.hash.slice(1)).get("cap");
+  if (fromUrl) {
+    sessionStorage.setItem("prabu_cap", fromUrl);
+    window.history?.replaceState({}, "", window.location.pathname + window.location.search);
+    return fromUrl;
+  }
+  return sessionStorage.getItem("prabu_cap") ?? "";
 }
 
 function buildHeaders(extra?: HeadersInit): Headers {
@@ -571,10 +589,9 @@ export const api = {
     });
   },
   listPreviewServers: () => req<PreviewServer[]>("/api/preview/servers"),
-  previewProxyUrl: (port: number, subPath = "") => {
-    const clean = subPath.replace(/^\/+/, "");
-    return `/api/preview/proxy/${port}/${clean}`;
-  },
+  /** The port that shows the dev server on `port` inside the app. */
+  openPreview: (port: number) =>
+    req<{ port: number }>("/api/preview/open", { method: "POST", body: JSON.stringify({ port }) }),
   listBoard: (projectId: string) => req<BoardDoc[]>(`/api/projects/${projectId}/board`),
   readBoard: (projectId: string, doc: string) =>
     req<BoardDoc>(`/api/projects/${projectId}/board/${encodeURIComponent(doc)}`),
@@ -598,12 +615,16 @@ export const api = {
   }) => req<Session>("/api/sessions", { method: "POST", body: JSON.stringify(body) }),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}`, { method: "DELETE" }),
   markRead: (id: string) => req<Session>(`/api/sessions/${id}/read`, { method: "POST" }),
-  listEvents: (id: string, sinceSeq?: number) =>
-    req<CanonicalEvent[]>(
-      sinceSeq !== undefined
-        ? `/api/sessions/${id}/events?since_seq=${encodeURIComponent(String(sinceSeq))}&limit=250`
-        : `/api/sessions/${id}/events?limit=250`
-    ),
+  /** The latest events, or those just after `sinceSeq` or just before `beforeSeq`. */
+  listEvents: (
+    id: string,
+    { sinceSeq, beforeSeq, limit = 250 }: { sinceSeq?: number; beforeSeq?: number; limit?: number } = {}
+  ) => {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (sinceSeq !== undefined) query.set("since_seq", String(sinceSeq));
+    if (beforeSeq !== undefined) query.set("before_seq", String(beforeSeq));
+    return req<CanonicalEvent[]>(`/api/sessions/${id}/events?${query}`);
+  },
   sendTurn: (id: string, prompt: string, contextFrom?: string) =>
     req<{ ok: boolean }>(`/api/sessions/${id}/turns`, {
       method: "POST",
@@ -808,7 +829,7 @@ export function agentLabel(kind: AgentKind): string {
 }
 
 export function syncHostTheme(resolved: ResolvedTheme): void {
-  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  const cap = hostCap();
   if (window.PrabuHost?.setTheme && cap) {
     try {
       window.PrabuHost.setTheme(cap, resolved);
@@ -819,7 +840,7 @@ export function syncHostTheme(resolved: ResolvedTheme): void {
 }
 
 export function reloadHostWebApp(): void {
-  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  const cap = hostCap();
   if (window.PrabuHost?.reloadWebApp && cap) {
     try {
       window.PrabuHost.reloadWebApp(cap);
@@ -836,7 +857,7 @@ export function reloadHostWebApp(): void {
 export function installHostApk(
   fileName: string
 ): "started" | "needs_permission" | "not_found" | "unsupported" {
-  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  const cap = hostCap();
   if (window.PrabuHost?.installApk && cap) {
     try {
       const res = window.PrabuHost.installApk(cap, fileName);
@@ -851,7 +872,7 @@ export function installHostApk(
 }
 
 export function saveHostSecret(key: string, value: string): boolean {
-  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  const cap = hostCap();
   if (window.PrabuHost?.saveSecret && cap) {
     return window.PrabuHost.saveSecret(cap, key, value);
   }
@@ -859,7 +880,7 @@ export function saveHostSecret(key: string, value: string): boolean {
 }
 
 export function deleteHostSecret(key: string): boolean {
-  const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+  const cap = hostCap();
   if (window.PrabuHost?.deleteSecret && cap) {
     return window.PrabuHost.deleteSecret(cap, key);
   }

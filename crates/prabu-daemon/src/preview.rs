@@ -1,15 +1,26 @@
-use axum::body::{Body, Bytes};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+//! Shows a local dev server inside the app.
+//!
+//! The previewed page runs code that is not ours, so it is served from a port of its own.
+//! To the browser that is another origin, which cannot read the app's token or its pages.
+
+use anyhow::{bail, Context, Result};
+use axum::body::{to_bytes, Body};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Json, Router};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
-const MAX_PROXY_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
+const MAX_OPEN_PREVIEWS: usize = 8;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PreviewServer {
@@ -148,6 +159,7 @@ const DESIGN_MODE_SCRIPT: &str = r#"<script data-prabu-design="1">
   if (window.__prabuDesignLoaded) return;
   window.__prabuDesignLoaded = true;
   var active = false;
+  var appOrigin = null;
   var overlay = null;
   var tip = null;
 
@@ -235,14 +247,15 @@ const DESIGN_MODE_SCRIPT: &str = r#"<script data-prabu-design="1">
         html: html
       }
     };
-    try { window.parent.postMessage(payload, window.location.origin); } catch (_) {}
+    window.parent.postMessage(payload, appOrigin);
   }
 
   window.addEventListener('mousemove', onMove, true);
   window.addEventListener('click', onClick, true);
   window.addEventListener('message', function(e){
-    if (e.origin !== window.location.origin) return;
+    if (e.source !== window.parent) return;
     if (e.data && e.data.type === 'prabu:design-mode') {
+      appOrigin = e.origin;
       active = Boolean(e.data.enabled);
       if (!active) hide();
     }
@@ -250,30 +263,13 @@ const DESIGN_MODE_SCRIPT: &str = r#"<script data-prabu-design="1">
 })();
 </script>"#;
 
-pub fn rewrite_preview_html(html: &str, port: u16) -> String {
-    let prefix = format!("/api/preview/proxy/{port}/");
-    let mut rewritten = html
-        .replace("src=\"/", &format!("src=\"{prefix}"))
-        .replace("src='/", &format!("src='{prefix}"))
-        .replace("href=\"/", &format!("href=\"{prefix}"))
-        .replace("href='/", &format!("href='{prefix}"))
-        .replace("action=\"/", &format!("action=\"{prefix}"))
-        .replace("action='/", &format!("action='{prefix}"));
-
-    let base_tag = format!("<base href=\"{prefix}\">");
-    if let Some(pos) = rewritten.to_ascii_lowercase().find("<head>") {
-        let insert_at = pos + 6;
-        rewritten.insert_str(insert_at, &base_tag);
-    } else if !rewritten.to_ascii_lowercase().contains("<base ") {
-        rewritten = format!("{base_tag}{rewritten}");
+fn add_design_script(html: &str) -> String {
+    let mut page = html.to_string();
+    match page.to_ascii_lowercase().rfind("</body>") {
+        Some(pos) => page.insert_str(pos, DESIGN_MODE_SCRIPT),
+        None => page.push_str(DESIGN_MODE_SCRIPT),
     }
-
-    if let Some(pos) = rewritten.to_ascii_lowercase().rfind("</body>") {
-        rewritten.insert_str(pos, DESIGN_MODE_SCRIPT);
-    } else {
-        rewritten.push_str(DESIGN_MODE_SCRIPT);
-    }
-    rewritten
+    page
 }
 
 fn is_hop_by_hop_or_blocked(name: &str) -> bool {
@@ -296,143 +292,181 @@ fn is_hop_by_hop_or_blocked(name: &str) -> bool {
     )
 }
 
-pub async fn proxy_preview_request(
+/// The previews open right now, each listening on its own loopback port.
+#[derive(Clone, Default)]
+pub struct PreviewProxies {
+    open: Arc<tokio::sync::Mutex<Vec<OpenPreview>>>,
+}
+
+struct OpenPreview {
+    target: u16,
     port: u16,
-    daemon_port: u16,
-    rest_path: &str,
-    query: Option<&str>,
-    method: Method,
-    req_headers: &HeaderMap,
-    body_bytes: Bytes,
-) -> Response {
-    if port < 1024 || port == daemon_port {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("preview port {port} is not allowed") })),
-        )
-            .into_response();
-    }
-    if body_bytes.len() > MAX_PROXY_BODY_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "request body exceeds 4 MiB preview proxy limit" })),
-        )
-            .into_response();
-    }
+    server: JoinHandle<()>,
+}
 
-    let clean_rest = rest_path.trim_start_matches('/');
-    let target = match query.filter(|q| !q.is_empty()) {
-        Some(q) => format!("http://127.0.0.1:{port}/{clean_rest}?{q}"),
-        None => format!("http://127.0.0.1:{port}/{clean_rest}"),
-    };
+impl Drop for OpenPreview {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
 
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
+impl PreviewProxies {
+    /// Returns the port that shows the dev server on `target`, opening it if needed.
+    pub async fn open(&self, target: u16, daemon_port: u16) -> Result<u16> {
+        let mut open = self.open.lock().await;
+        if target < 1024 || target == daemon_port || open.iter().any(|p| p.port == target) {
+            bail!("preview port {target} is not allowed");
         }
-    };
-
-    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
-        .unwrap_or(reqwest::Method::GET);
-    let mut upstream = client.request(req_method, &target);
-    for (k, v) in req_headers.iter() {
-        let low = k.as_str().to_ascii_lowercase();
-        if is_hop_by_hop_or_blocked(&low) || low == "cookie" || low == "authorization" || low == "accept-encoding" {
-            continue;
+        open.retain(|p| !p.server.is_finished());
+        if let Some(found) = open.iter().find(|p| p.target == target) {
+            return Ok(found.port);
         }
-        upstream = upstream.header(k.as_str(), v.as_bytes());
-    }
-    if !body_bytes.is_empty() {
-        upstream = upstream.body(body_bytes.to_vec());
+
+        let listener = bind(target).await.context("open a port for the preview")?;
+        let port = listener.local_addr()?.port();
+        let proxy = Proxy {
+            target,
+            port,
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+        };
+        let app = Router::new().fallback(forward).with_state(proxy);
+        let server = tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, app).await {
+                tracing::warn!("preview of port {target} stopped: {e}");
+            }
+        });
+        if open.len() >= MAX_OPEN_PREVIEWS {
+            open.remove(0);
+        }
+        open.push(OpenPreview { target, port, server });
+        Ok(port)
     }
 
-    let resp = match upstream.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("preview target 127.0.0.1:{port} unreachable: {e}") })),
-            )
-                .into_response();
-        }
-    };
+    pub async fn ports(&self) -> Vec<u16> {
+        self.open.lock().await.iter().map(|p| p.port).collect()
+    }
+}
 
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
+/// Prefers the same port every time, so that a page finds its `localStorage` again.
+async fn bind(target: u16) -> std::io::Result<TcpListener> {
+    match TcpListener::bind(("127.0.0.1", 49_152 + target % 16_000)).await {
+        Ok(listener) => Ok(listener),
+        Err(_) => TcpListener::bind(("127.0.0.1", 0)).await,
+    }
+}
 
-    let mut out_headers = HeaderMap::new();
-    for (k, v) in resp.headers().iter() {
-        let low = k.as_str().to_ascii_lowercase();
-        if is_hop_by_hop_or_blocked(&low) {
-            continue;
-        }
-        if low == "location" {
-            if let Ok(loc) = v.to_str() {
-                if let Some(rel) = loc.strip_prefix('/') {
-                    let rewritten_loc = format!("/api/preview/proxy/{port}/{rel}");
-                    if let Ok(hv) = HeaderValue::from_str(&rewritten_loc) {
-                        out_headers.insert(header::LOCATION, hv);
-                        continue;
-                    }
-                }
+#[derive(Clone)]
+struct Proxy {
+    target: u16,
+    port: u16,
+    client: reqwest::Client,
+}
+
+impl Proxy {
+    /// The page believes it lives on the preview port, the dev server on its own.
+    fn to_target(&self, value: &str) -> String {
+        replace_origin(value, self.port, &format!("http://127.0.0.1:{}", self.target))
+    }
+
+    fn to_page(&self, location: &str) -> String {
+        replace_origin(location, self.target, &format!("http://127.0.0.1:{}", self.port))
+    }
+}
+
+/// Swaps the origin of `url` when it is a loopback address on `port`.
+fn replace_origin(url: &str, port: u16, origin: &str) -> String {
+    for host in ["127.0.0.1", "localhost"] {
+        if let Some(rest) = url.strip_prefix(&format!("http://{host}:{port}")) {
+            if rest.is_empty() || rest.starts_with(['/', '?', '#']) {
+                return format!("{origin}{rest}");
             }
         }
-        if let (Ok(hk), Ok(hv)) = (
-            HeaderName::from_bytes(k.as_str().as_bytes()),
-            HeaderValue::from_bytes(v.as_bytes()),
-        ) {
-            out_headers.insert(hk, hv);
+    }
+    url.to_string()
+}
+
+fn is_loopback_host(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|host| host.split(':').next())
+        .is_some_and(|host| host == "127.0.0.1" || host == "localhost")
+}
+
+async fn forward(State(proxy): State<Proxy>, req: Request) -> Response {
+    // Keeps websites from reaching the dev server through a name that points here.
+    if !is_loopback_host(req.headers()) {
+        return preview_error(StatusCode::FORBIDDEN, "forbidden host");
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(body) = to_bytes(body, MAX_REQUEST_BYTES).await else {
+        return preview_error(StatusCode::PAYLOAD_TOO_LARGE, "request body exceeds 16 MiB");
+    };
+
+    let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    let url = format!("http://127.0.0.1:{}{path}", proxy.target);
+    let mut upstream = proxy.client.request(parts.method, &url);
+    for (name, value) in &parts.headers {
+        if is_hop_by_hop_or_blocked(name.as_str()) || name == header::ACCEPT_ENCODING {
+            continue;
+        }
+        match (name, value.to_str()) {
+            (&header::ORIGIN | &header::REFERER, Ok(v)) => {
+                upstream = upstream.header(name, proxy.to_target(v));
+            }
+            _ => upstream = upstream.header(name, value),
         }
     }
-
-    let raw_bytes = match resp.bytes().await {
-        Ok(b) => b,
+    if !body.is_empty() {
+        upstream = upstream.body(body);
+    }
+    let resp = match upstream.send().await {
+        Ok(resp) => resp,
         Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("failed reading preview body: {e}") })),
-            )
-                .into_response();
+            let msg = format!("nothing answered on 127.0.0.1:{}: {e}", proxy.target);
+            return preview_error(StatusCode::BAD_GATEWAY, &msg);
         }
     };
-    if raw_bytes.len() > MAX_PROXY_BODY_BYTES {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": "preview response exceeded 4 MiB limit" })),
-        )
-            .into_response();
+
+    let status = resp.status();
+    let mut headers = HeaderMap::new();
+    for (name, value) in resp.headers() {
+        if is_hop_by_hop_or_blocked(name.as_str()) {
+            continue;
+        }
+        let moved = (name == header::LOCATION)
+            .then(|| HeaderValue::from_str(&proxy.to_page(value.to_str().ok()?)).ok())
+            .flatten();
+        headers.append(HeaderName::clone(name), moved.unwrap_or_else(|| value.clone()));
     }
 
-    let final_body = if content_type.to_ascii_lowercase().contains("text/html") {
-        let html = String::from_utf8_lossy(&raw_bytes);
-        let rewritten = rewrite_preview_html(&html, port);
-        out_headers.insert(
+    let is_html = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"));
+    let body = if is_html {
+        let html = match resp.bytes().await {
+            Ok(bytes) if bytes.len() <= MAX_HTML_BYTES => bytes,
+            Ok(_) => return preview_error(StatusCode::BAD_GATEWAY, "the page exceeds 4 MiB"),
+            Err(e) => return preview_error(StatusCode::BAD_GATEWAY, &format!("page cut off: {e}")),
+        };
+        headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
-        Body::from(rewritten)
+        Body::from(add_design_script(&String::from_utf8_lossy(&html)))
     } else {
-        Body::from(raw_bytes)
+        Body::from_stream(resp.bytes_stream())
     };
+    (status, headers, body).into_response()
+}
 
-    let mut response = Response::new(final_body);
-    *response.status_mut() = status;
-    *response.headers_mut() = out_headers;
-    response
+fn preview_error(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "error": msg }))).into_response()
 }
 
 #[cfg(test)]
@@ -457,23 +491,76 @@ mod tests {
         assert!(!list.iter().any(|s| s.port == 45207));
     }
 
-    #[test]
-    fn rewrites_html_with_base_assets_and_design_script() {
-        let html = "<!doctype html><html><head><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body><script src=\"/main.js\"></script></body></html>";
-        let out = rewrite_preview_html(html, 5173);
-        assert!(out.contains("<base href=\"/api/preview/proxy/5173/\">"));
-        assert!(out.contains("href=\"/api/preview/proxy/5173/assets/app.css\""));
-        assert!(out.contains("src=\"/api/preview/proxy/5173/main.js\""));
-        assert!(out.contains("prabu:design-mode"));
-        assert!(out.contains("prabu:element-picked"));
+    async fn serve(app: Router) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        port
     }
 
     #[tokio::test]
-    async fn proxy_rejects_daemon_port_and_privileged_ports() {
-        let headers = HeaderMap::new();
-        let r1 = proxy_preview_request(45207, 45207, "", None, Method::GET, &headers, Bytes::new()).await;
-        assert_eq!(r1.status(), StatusCode::BAD_REQUEST);
-        let r2 = proxy_preview_request(80, 45207, "", None, Method::GET, &headers, Bytes::new()).await;
-        assert_eq!(r2.status(), StatusCode::BAD_REQUEST);
+    async fn page_keeps_its_own_paths_cookies_and_redirects() {
+        use axum::routing::{get, post};
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    let page = "<html><body><script src=\"/main.js\"></script></body></html>";
+                    ([(header::CONTENT_TYPE, "text/html")], page)
+                }),
+            )
+            .route("/api/health", get(|| async { "from the dev server" }))
+            .route(
+                "/login",
+                post(|headers: HeaderMap| async move {
+                    let sent = |name| headers.get(name).unwrap().to_str().unwrap().to_string();
+                    let origin = sent(header::ORIGIN);
+                    let back = format!("{origin}/home");
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, back), (header::SET_COOKIE, sent(header::COOKIE))],
+                    )
+                }),
+            );
+        let target = serve(app).await;
+        let previews = PreviewProxies::default();
+        let port = previews.open(target, 45207).await.unwrap();
+        assert_ne!(port, target);
+        assert_eq!(previews.open(target, 45207).await.unwrap(), port);
+        let page = format!("http://127.0.0.1:{port}");
+
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let html = http.get(&page).send().await.unwrap().text().await.unwrap();
+        assert!(html.contains("src=\"/main.js\"") && html.contains("prabu:element-picked"));
+        // This path belongs to the page, not to the daemon's API.
+        let health = http.get(format!("{page}/api/health")).send().await.unwrap();
+        assert_eq!(health.text().await.unwrap(), "from the dev server");
+
+        let login = http
+            .post(format!("{page}/login"))
+            .header("origin", &page)
+            .header("cookie", "app=1")
+            .send()
+            .await
+            .unwrap();
+        // The dev server saw its own origin, and the redirect stays inside the preview.
+        assert_eq!(login.headers()["location"], format!("{page}/home"));
+        assert_eq!(login.headers()["set-cookie"], "app=1");
+
+        let rebound = http.get(&page).header("host", "evil.example").send().await.unwrap();
+        assert_eq!(rebound.status(), 403);
+    }
+
+    #[tokio::test]
+    async fn refuses_the_daemon_itself_and_other_previews() {
+        let previews = PreviewProxies::default();
+        assert!(previews.open(45207, 45207).await.is_err());
+        assert!(previews.open(80, 45207).await.is_err());
+        let port = previews.open(5173, 45207).await.unwrap();
+        assert!(previews.open(port, 45207).await.is_err());
+        assert_eq!(previews.ports().await, vec![port]);
     }
 }

@@ -177,6 +177,30 @@ pub async fn set_session_status(
     Ok(())
 }
 
+/// Agents do not outlive the daemon, so a turn that still looks active when it starts was
+/// cut off, for example by an app update or by Android closing the app.
+pub async fn close_interrupted_turns(state: &AppState) -> Result<usize> {
+    state.db.reject_open_approvals().await?;
+    let mut closed = 0;
+    for session in state.db.list_sessions(None).await? {
+        if !matches!(session.status, SessionStatus::Working | SessionStatus::Blocked) {
+            continue;
+        }
+        append_and_emit(
+            state,
+            &session.id,
+            CanonicalEventKind::SystemNotice {
+                level: "warn".into(),
+                text: "Prabu Code was closed while the agent was working, so this turn was cut off. Send a message to continue.".into(),
+            },
+        )
+        .await?;
+        set_session_status(state, &session.id, SessionStatus::Idle, Some(true)).await?;
+        closed += 1;
+    }
+    Ok(closed)
+}
+
 pub const AGENT_BUSY_IN_CHAT: &str =
     "The agent is still working in chat. Stop the turn or wait for it to finish before opening it in the terminal.";
 

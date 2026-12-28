@@ -2,6 +2,7 @@ pub mod board;
 pub mod db;
 pub mod git;
 pub mod models;
+pub mod storage;
 
 pub use db::DbHandle;
 pub use models::*;

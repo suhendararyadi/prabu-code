@@ -28,6 +28,7 @@ import {
   FileEntry,
   getHostToken,
   GithubIssue,
+  hostCap,
   OtaCheckResult,
   OtaProgressEvent,
   OtaStatus,
@@ -41,6 +42,7 @@ import {
   WsMessage,
   wsUrl,
 } from "./api/client";
+import { loadNewEvents, mergeEvents } from "./api/events";
 import {
   defaultConfigForKind,
   engineSpecForKind,
@@ -49,12 +51,14 @@ import {
 } from "./api/engines";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPane } from "./components/ChatPane";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HandoffModal } from "./components/HandoffModal";
 import { NewSessionModal } from "./components/NewSessionModal";
 import type { SettingsTab } from "./components/SettingsModal";
 import { BottomSheet, SheetOptionRow } from "./components/BottomSheet";
 
 const OTA_RECHECK_MS = 60 * 60 * 1000;
+const RECOVERY_SEEN_KEY = "prabu_recovery_seen";
 
 const TerminalPane = React.lazy(() =>
   import("./components/TerminalPane").then((m) => ({ default: m.TerminalPane }))
@@ -406,6 +410,11 @@ export const App: React.FC = () => {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3000);
   }, []);
 
+  const recoveryNotice = daemonInfo?.recovery_notice;
+  const [seenRecoveryNotice, setSeenRecoveryNotice] = useState(() =>
+    localStorage.getItem(RECOVERY_SEEN_KEY)
+  );
+
   const defaultProjectBase =
     daemonInfo?.default_project_base || "/data/data/com.prb.cc/files/usr/home";
 
@@ -571,7 +580,11 @@ export const App: React.FC = () => {
     api
       .listEvents(activeSessionId)
       .then((evs) => {
-        if (!cancelled) setEvents(evs);
+        if (cancelled) return;
+        // Keeps what arrived live while this was loading.
+        setEvents((prev) =>
+          mergeEvents(evs, prev.filter((ev) => ev.session_id === activeSessionId))
+        );
       })
       .catch(() => {});
 
@@ -602,8 +615,41 @@ export const App: React.FC = () => {
   }, [activeSessionId]);
 
   useEffect(() => {
-    lastEventSeqRef.current = events.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0);
+    lastEventSeqRef.current = events.reduce(
+      (max, ev) =>
+        ev.session_id === activeSessionIdRef.current && ev.seq > max ? ev.seq : max,
+      0
+    );
   }, [events]);
+
+  const loadMissedEvents = useCallback(async () => {
+    const sid = activeSessionIdRef.current;
+    if (!sid) return;
+    try {
+      const missed = await loadNewEvents(sid, lastEventSeqRef.current);
+      if (activeSessionIdRef.current === sid) setEvents((prev) => mergeEvents(prev, missed));
+    } catch {
+      // The next reconnect or return to the app tries again.
+    }
+  }, []);
+
+  const firstEvent = events.find((ev) => ev.session_id === activeSessionId);
+  const hasEarlierEvents = !!firstEvent && firstEvent.seq > 1;
+
+  /** Loads the page before the first message shown. The caller adds it to the chat. */
+  const handleLoadEarlier = async () => {
+    if (!firstEvent) return null;
+    const { session_id: sid, seq } = firstEvent;
+    try {
+      const earlier = await api.listEvents(sid, { beforeSeq: seq });
+      return () => {
+        if (activeSessionIdRef.current === sid) setEvents((prev) => mergeEvents(prev, earlier));
+      };
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : "Could not load earlier messages");
+      return null;
+    }
+  };
 
   useEffect(() => {
     loadWorkspaceRef.current = loadWorkspace;
@@ -637,14 +683,9 @@ export const App: React.FC = () => {
       });
     };
 
-    const mergeEvents = (incoming: CanonicalEvent[]) => {
-      if (incoming.length === 0) return;
-      setEvents((prev) => {
-        const seen = new Set(prev.map((x) => x.id));
-        const additions = incoming.filter((ev) => !seen.has(ev.id));
-        if (additions.length === 0) return prev;
-        return [...prev, ...additions].sort((a, b) => a.seq - b.seq);
-      });
+    const reloadMissed = () => {
+      void loadWorkspaceRef.current(activeProjectIdRef.current);
+      void loadMissedEvents();
     };
 
     const connect = () => {
@@ -652,22 +693,16 @@ export const App: React.FC = () => {
       ws = new WebSocket(wsUrl("/ws/events"));
       ws.onopen = () => {
         backoffMs = 500;
-        if (hasConnectedOnce) {
-          void loadWorkspaceRef.current(activeProjectIdRef.current);
-          const sid = activeSessionIdRef.current;
-          if (sid) {
-            api
-              .listEvents(sid, lastEventSeqRef.current)
-              .then(mergeEvents)
-              .catch(() => {});
-          }
-        }
+        if (hasConnectedOnce) reloadMissed();
         hasConnectedOnce = true;
       };
       ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data) as WsMessage;
           switch (msg.type) {
+            case "resync":
+              reloadMissed();
+              break;
             case "session_updated":
               setSessions((prev) => {
                 const projId = activeProjectIdRef.current;
@@ -772,10 +807,7 @@ export const App: React.FC = () => {
               notify(`Handoff created: ${msg.handoff.goal}`);
               break;
             case "open_external_url": {
-              const cap =
-                window.__PRABU_CAP__ ||
-                window.PrabuHost?.getCapabilityToken?.() ||
-                "";
+              const cap = hostCap();
               if (cap && window.PrabuHost?.openExternalUrl) {
                 window.PrabuHost.openExternalUrl(cap, msg.url);
               }
@@ -806,25 +838,13 @@ export const App: React.FC = () => {
       }
       ws?.close();
     };
-  }, [notify]);
+  }, [notify, loadMissedEvents]);
 
   // Android host lifecycle resync
   useEffect(() => {
     const resync = () => {
       loadWorkspace(activeProjectId);
-      if (activeSessionId) {
-        api
-          .listEvents(activeSessionId, lastEventSeqRef.current)
-          .then((incoming) => {
-            if (incoming.length === 0) return;
-            setEvents((prev) => {
-              const seen = new Set(prev.map((x) => x.id));
-              const add = incoming.filter((ev) => !seen.has(ev.id));
-              return add.length === 0 ? prev : [...prev, ...add].sort((a, b) => a.seq - b.seq);
-            });
-          })
-          .catch(() => {});
-      }
+      void loadMissedEvents();
     };
     const onVis = () => {
       if (document.visibilityState === "visible") resync();
@@ -835,7 +855,7 @@ export const App: React.FC = () => {
       window.removeEventListener("prabu:host-resume", resync);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [activeProjectId, activeSessionId, loadWorkspace]);
+  }, [activeProjectId, loadWorkspace, loadMissedEvents]);
 
   const activeWorktree = useMemo(
     () =>
@@ -1616,6 +1636,21 @@ export const App: React.FC = () => {
         </header>
 
         <div className="center-body">
+          {recoveryNotice && recoveryNotice !== seenRecoveryNotice && (
+            <div className="ota-banner" role="alert">
+              <span className="ota-banner-text">{recoveryNotice}</span>
+              <button
+                type="button"
+                className="btn-sm btn-secondary"
+                onClick={() => {
+                  localStorage.setItem(RECOVERY_SEEN_KEY, recoveryNotice);
+                  setSeenRecoveryNotice(recoveryNotice);
+                }}
+              >
+                OK
+              </button>
+            </div>
+          )}
           {!otaBannerDismissed &&
             otaCheck &&
             (otaCheck.web_update_available || otaCheck.app_update_available) && (
@@ -1657,59 +1692,63 @@ export const App: React.FC = () => {
             )}
           <div className={`center-panes ${isSplit ? "is-split" : ""}`}>
             <div className={isSplit || centerMode === "chat" ? "split-left-pane" : "hidden"}>
-              <ChatPane
-                visible={isSplit || centerMode === "chat"}
-                session={activeSession}
-                projects={projects}
-                activeProject={activeProject}
-                activeWorktreeBranch={activeWorktree?.branch || null}
-                worktreeFiles={worktreeFiles}
-                onRefreshWorktreeFiles={refreshWorktreeFiles}
-                onOpenPreview={handleOpenPreview}
-                onOpenBoard={handleOpenBoard}
-                onNewChat={handleNewChat}
-                quickAgent={quickAgent}
-                onSelectQuickAgent={(kind) => {
-                  quickAgentTouchedRef.current = true;
-                  setQuickAgent(kind);
-                }}
-                onSelectProject={setActiveProjectId}
-                onNewProject={openNewProjectModal}
-                onQuickStartPrompt={handleQuickStartPrompt}
-                onRegisterOverlayCloser={registerChatOverlayCloser}
-                onOpenInspector={() => setShowInspector(true)}
-                onOpenAdvancedNewSession={() => {
-                  if (!activeProjectId) openNewProjectModal();
-                  else setShowNewSession(true);
-                }}
-                events={events}
-                approvals={approvals}
-                composerDraft={composerDraft}
-                streamingText={activeStream?.text || ""}
-                streamingThinking={activeStream?.thinking || ""}
-                nativeClaudeInstalled={nativeClaudeInstalled}
-                nativeAgyInstalled={nativeAgyInstalled}
-                nativeCodexInstalled={nativeCodexInstalled}
-                opencodeAvailable={!!daemonInfo?.opencode_available}
-                engines={daemonInfo?.engines}
-                onOpenClaudeSettings={() => openSettings("engines")}
-                onComposerDraftChange={setComposerDraft}
-                onSendPrompt={handleSendPrompt}
-                contextSources={contextSources}
-                suggestedContext={suggestedContext}
-                onCancelTurn={handleCancelTurn}
-                onResolveApproval={handleResolveApproval}
-                onJumpSession={(id) => handleSelectSession(id)}
-                onOpenSpawn={() => setModalMode("spawn")}
-                onOpenHandoff={() => setModalMode("handoff")}
-                onSwitchTerminal={() => {
-                  void handleOpenTerminal();
-                }}
-                onLaunchClaudeTui={handleLaunchClaudeTui}
-                onLaunchAgyTui={handleLaunchAgyTui}
-                onLaunchCodexTui={handleLaunchCodexTui}
-                onCopyNotice={notify}
-              />
+              <ErrorBoundary name="Chat" resetKey={activeSessionId}>
+                <ChatPane
+                  visible={isSplit || centerMode === "chat"}
+                  session={activeSession}
+                  projects={projects}
+                  activeProject={activeProject}
+                  activeWorktreeBranch={activeWorktree?.branch || null}
+                  worktreeFiles={worktreeFiles}
+                  onRefreshWorktreeFiles={refreshWorktreeFiles}
+                  onOpenPreview={handleOpenPreview}
+                  onOpenBoard={handleOpenBoard}
+                  onNewChat={handleNewChat}
+                  quickAgent={quickAgent}
+                  onSelectQuickAgent={(kind) => {
+                    quickAgentTouchedRef.current = true;
+                    setQuickAgent(kind);
+                  }}
+                  onSelectProject={setActiveProjectId}
+                  onNewProject={openNewProjectModal}
+                  onQuickStartPrompt={handleQuickStartPrompt}
+                  onRegisterOverlayCloser={registerChatOverlayCloser}
+                  onOpenInspector={() => setShowInspector(true)}
+                  onOpenAdvancedNewSession={() => {
+                    if (!activeProjectId) openNewProjectModal();
+                    else setShowNewSession(true);
+                  }}
+                  events={events}
+                  hasEarlier={hasEarlierEvents}
+                  onLoadEarlier={handleLoadEarlier}
+                  approvals={approvals}
+                  composerDraft={composerDraft}
+                  streamingText={activeStream?.text || ""}
+                  streamingThinking={activeStream?.thinking || ""}
+                  nativeClaudeInstalled={nativeClaudeInstalled}
+                  nativeAgyInstalled={nativeAgyInstalled}
+                  nativeCodexInstalled={nativeCodexInstalled}
+                  opencodeAvailable={!!daemonInfo?.opencode_available}
+                  engines={daemonInfo?.engines}
+                  onOpenClaudeSettings={() => openSettings("engines")}
+                  onComposerDraftChange={setComposerDraft}
+                  onSendPrompt={handleSendPrompt}
+                  contextSources={contextSources}
+                  suggestedContext={suggestedContext}
+                  onCancelTurn={handleCancelTurn}
+                  onResolveApproval={handleResolveApproval}
+                  onJumpSession={(id) => handleSelectSession(id)}
+                  onOpenSpawn={() => setModalMode("spawn")}
+                  onOpenHandoff={() => setModalMode("handoff")}
+                  onSwitchTerminal={() => {
+                    void handleOpenTerminal();
+                  }}
+                  onLaunchClaudeTui={handleLaunchClaudeTui}
+                  onLaunchAgyTui={handleLaunchAgyTui}
+                  onLaunchCodexTui={handleLaunchCodexTui}
+                  onCopyNotice={notify}
+                />
+              </ErrorBoundary>
             </div>
             <div className={isSplit ? "split-right-pane" : centerMode !== "chat" ? "fill" : "hidden"}>
               {isSplit && (
@@ -1748,49 +1787,53 @@ export const App: React.FC = () => {
               )}
               <div className={terminalVisible ? "fill" : "hidden"}>
                 {terminalMounted && (
-                  <Suspense fallback={null}>
-                    <TerminalPane
-                      session={activeSession}
-                      worktreePath={activeWorktree?.path || null}
-                      theme={resolvedTheme}
-                      engines={daemonInfo?.engines}
-                      opencodeAvailable={!!daemonInfo?.opencode_available}
-                      nativeClaudeInstalled={nativeClaudeInstalled}
-                      nativeAgyInstalled={nativeAgyInstalled}
-                      nativeCodexInstalled={nativeCodexInstalled}
-                      attaching={attachingTui}
-                      attachError={
-                        tuiError && tuiError.sessionId === activeSession?.id ? tuiError.message : null
-                      }
-                      onResumeSessionTui={() => {
-                        void handleOpenTerminal();
-                      }}
-                      onOpenClaudeSettings={() => openSettings("engines")}
-                      onOpenEnginesSettings={() => openSettings("engines")}
-                      onRegisterOverlayCloser={registerTermOverlayCloser}
-                      onError={notify}
-                      visible={terminalVisible}
-                      onPtyAttached={(sid, ptyId) => {
-                        setSessions((prev) =>
-                          prev.map((s) => (s.id === sid ? { ...s, pty_id: ptyId } : s))
-                        );
-                      }}
-                    />
-                  </Suspense>
+                  <ErrorBoundary name="Terminal" resetKey={activeSessionId}>
+                    <Suspense fallback={null}>
+                      <TerminalPane
+                        session={activeSession}
+                        worktreePath={activeWorktree?.path || null}
+                        theme={resolvedTheme}
+                        engines={daemonInfo?.engines}
+                        opencodeAvailable={!!daemonInfo?.opencode_available}
+                        nativeClaudeInstalled={nativeClaudeInstalled}
+                        nativeAgyInstalled={nativeAgyInstalled}
+                        nativeCodexInstalled={nativeCodexInstalled}
+                        attaching={attachingTui}
+                        attachError={
+                          tuiError && tuiError.sessionId === activeSession?.id ? tuiError.message : null
+                        }
+                        onResumeSessionTui={() => {
+                          void handleOpenTerminal();
+                        }}
+                        onOpenClaudeSettings={() => openSettings("engines")}
+                        onOpenEnginesSettings={() => openSettings("engines")}
+                        onRegisterOverlayCloser={registerTermOverlayCloser}
+                        onError={notify}
+                        visible={terminalVisible}
+                        onPtyAttached={(sid, ptyId) => {
+                          setSessions((prev) =>
+                            prev.map((s) => (s.id === sid ? { ...s, pty_id: ptyId } : s))
+                          );
+                        }}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 )}
               </div>
               <div className={previewVisible ? "fill" : "hidden"}>
                 {previewMounted && (
-                  <Suspense fallback={null}>
-                    <PreviewPane
-                      visible={previewVisible}
-                      onQuoteToAgent={handleQuoteToAgent}
-                      onOpenTerminal={() => {
-                        void handleOpenTerminal();
-                      }}
-                      onNotice={notify}
-                    />
-                  </Suspense>
+                  <ErrorBoundary name="Preview">
+                    <Suspense fallback={null}>
+                      <PreviewPane
+                        visible={previewVisible}
+                        onQuoteToAgent={handleQuoteToAgent}
+                        onOpenTerminal={() => {
+                          void handleOpenTerminal();
+                        }}
+                        onNotice={notify}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 )}
               </div>
             </div>
@@ -1801,21 +1844,23 @@ export const App: React.FC = () => {
       {/* Right Slide-Over Inspector */}
       <div className="pane-inspector">
         {inspectorMounted && (
-          <Suspense fallback={null}>
-            <DiffFilesPane
-              projectId={activeProjectId}
-              worktree={activeWorktree}
-              boardTick={boardTick}
-              refreshTick={diffRefreshTick}
-              initialOpenFile={paletteOpenFile}
-              requestedTab={inspectorRequestedTab}
-              onChangedCount={setChangedFilesCount}
-              onQuoteToAgent={handleQuoteToAgent}
-              onStartIssueWorktree={handleStartIssueWorktree}
-              onWorktreeChanged={handleWorktreeChanged}
-              onClose={isNarrowInspector ? () => setShowInspector(false) : undefined}
-            />
-          </Suspense>
+          <ErrorBoundary name="Changes and files" resetKey={activeWorktree?.id}>
+            <Suspense fallback={null}>
+              <DiffFilesPane
+                projectId={activeProjectId}
+                worktree={activeWorktree}
+                boardTick={boardTick}
+                refreshTick={diffRefreshTick}
+                initialOpenFile={paletteOpenFile}
+                requestedTab={inspectorRequestedTab}
+                onChangedCount={setChangedFilesCount}
+                onQuoteToAgent={handleQuoteToAgent}
+                onStartIssueWorktree={handleStartIssueWorktree}
+                onWorktreeChanged={handleWorktreeChanged}
+                onClose={isNarrowInspector ? () => setShowInspector(false) : undefined}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
       </div>
 
@@ -2024,60 +2069,64 @@ export const App: React.FC = () => {
       )}
 
       {showSettings && (
-        <Suspense fallback={null}>
-          <SettingsModal
-            initialTab={settingsInitialTab}
-            themePref={themePref}
-            onChangeThemePref={setThemePref}
-            pkgDoneTick={pkgDoneTick}
-            onClose={() => setShowSettings(false)}
-            pkgLogs={pkgLogs}
-            onClearPkgLogs={() => setPkgLogs([])}
-            onBridgesChanged={setBridges}
-            onStartNativeClaudeSession={handleStartNativeClaudeSession}
-            onStartOpenCodeSession={handleStartOpenCodeSession}
-            onStartAgySession={handleStartAgySession}
-            onStartCodexSession={handleStartCodexSession}
-            onStartEngineSession={handleStartEngineSession}
-            onOpenEngineTerminal={handleOpenEngineTerminal}
-            otaStatus={otaStatus}
-            otaCheck={otaCheck}
-            otaProgress={otaProgress}
-            onOtaStatusChange={setOtaStatus}
-            onOtaCheckChange={(c) => {
-              setOtaCheck(c);
-              setOtaBannerDismissed(false);
-            }}
-            onOtaNotify={notify}
-          />
-        </Suspense>
+        <ErrorBoundary name="Settings" onClose={() => setShowSettings(false)}>
+          <Suspense fallback={null}>
+            <SettingsModal
+              initialTab={settingsInitialTab}
+              themePref={themePref}
+              onChangeThemePref={setThemePref}
+              pkgDoneTick={pkgDoneTick}
+              onClose={() => setShowSettings(false)}
+              pkgLogs={pkgLogs}
+              onClearPkgLogs={() => setPkgLogs([])}
+              onBridgesChanged={setBridges}
+              onStartNativeClaudeSession={handleStartNativeClaudeSession}
+              onStartOpenCodeSession={handleStartOpenCodeSession}
+              onStartAgySession={handleStartAgySession}
+              onStartCodexSession={handleStartCodexSession}
+              onStartEngineSession={handleStartEngineSession}
+              onOpenEngineTerminal={handleOpenEngineTerminal}
+              otaStatus={otaStatus}
+              otaCheck={otaCheck}
+              otaProgress={otaProgress}
+              onOtaStatusChange={setOtaStatus}
+              onOtaCheckChange={(c) => {
+                setOtaCheck(c);
+                setOtaBannerDismissed(false);
+              }}
+              onOtaNotify={notify}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {showPalette && (
-        <Suspense fallback={null}>
-          <CommandPalette
-            open={showPalette}
-            projects={projects}
-            sessions={sessions}
-            files={worktreeFiles}
-            canSplit={!isCompact}
-            splitMode={isSplit}
-            onClose={() => setShowPalette(false)}
-            onNewChat={handleNewChat}
-            onSelectProject={setActiveProjectId}
-            onSelectSession={(s) => handleSelectSession(s)}
-            onOpenFile={handleOpenPaletteFile}
-            onOpenTerminal={() => {
-              void handleOpenTerminal();
-            }}
-            onOpenPreview={handleOpenPreview}
-            onToggleSplit={handleToggleSplit}
-            onOpenHandoff={() => setModalMode("handoff")}
-            onOpenSpawn={() => setModalMode("spawn")}
-            onOpenSettings={() => openSettings("engines")}
-            onToggleTheme={handleToggleTheme}
-          />
-        </Suspense>
+        <ErrorBoundary name="Search" onClose={() => setShowPalette(false)}>
+          <Suspense fallback={null}>
+            <CommandPalette
+              open={showPalette}
+              projects={projects}
+              sessions={sessions}
+              files={worktreeFiles}
+              canSplit={!isCompact}
+              splitMode={isSplit}
+              onClose={() => setShowPalette(false)}
+              onNewChat={handleNewChat}
+              onSelectProject={setActiveProjectId}
+              onSelectSession={(s) => handleSelectSession(s)}
+              onOpenFile={handleOpenPaletteFile}
+              onOpenTerminal={() => {
+                void handleOpenTerminal();
+              }}
+              onOpenPreview={handleOpenPreview}
+              onToggleSplit={handleToggleSplit}
+              onOpenHandoff={() => setModalMode("handoff")}
+              onOpenSpawn={() => setModalMode("spawn")}
+              onOpenSettings={() => openSettings("engines")}
+              onToggleTheme={handleToggleTheme}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {toast && <div className="toast">{toast}</div>}

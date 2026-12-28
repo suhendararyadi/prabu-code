@@ -2,6 +2,7 @@ use crate::models::{
     AgentKind, ApprovalItem, BridgeConfig, BridgeKind, CanonicalEvent, CanonicalEventKind,
     HandoffPacket, InterAgentMessage, Project, Session, SessionStatus, Worktree,
 };
+use crate::storage;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,6 +15,8 @@ type DbJob = Box<dyn FnOnce(&Connection) -> Result<()> + Send + 'static>;
 #[derive(Clone)]
 pub struct DbHandle {
     tx: mpsc::UnboundedSender<DbJob>,
+    /// Set when the saved database was damaged and had to be replaced.
+    pub recovery_notice: Option<String>,
 }
 
 impl DbHandle {
@@ -23,24 +26,22 @@ impl DbHandle {
                 .with_context(|| format!("create db parent dir {}", parent.display()))?;
         }
         let path_buf = path.to_path_buf();
-        let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<()>>();
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<Option<String>>>();
         let (tx, mut rx) = mpsc::unbounded_channel::<DbJob>();
 
         thread::Builder::new()
             .name("prabu-sqlite-writer".to_string())
             .spawn(move || {
-                let conn = match Connection::open(&path_buf) {
-                    Ok(c) => c,
+                let conn = match storage::open(&path_buf) {
+                    Ok((conn, notice)) => {
+                        let _ = init_tx.send(Ok(notice));
+                        conn
+                    }
                     Err(e) => {
-                        let _ = init_tx.send(Err(anyhow!("open sqlite: {e}")));
+                        let _ = init_tx.send(Err(e.context("open sqlite")));
                         return;
                     }
                 };
-                if let Err(e) = init_schema(&conn) {
-                    let _ = init_tx.send(Err(e));
-                    return;
-                }
-                let _ = init_tx.send(Ok(()));
 
                 while let Some(job) = rx.blocking_recv() {
                     if let Err(e) = job(&conn) {
@@ -50,11 +51,11 @@ impl DbHandle {
             })
             .context("spawn sqlite writer thread")?;
 
-        init_rx
+        let recovery_notice = init_rx
             .recv()
             .map_err(|e| anyhow!("sqlite init channel closed: {e}"))??;
 
-        Ok(Self { tx })
+        Ok(Self { tx, recovery_notice })
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -64,17 +65,13 @@ impl DbHandle {
         thread::Builder::new()
             .name("prabu-sqlite-mem".to_string())
             .spawn(move || {
-                let conn = match Connection::open_in_memory() {
+                let conn = match storage::open_in_memory() {
                     Ok(c) => c,
                     Err(e) => {
-                        let _ = init_tx.send(Err(anyhow!("open in-memory sqlite: {e}")));
+                        let _ = init_tx.send(Err(e.context("open in-memory sqlite")));
                         return;
                     }
                 };
-                if let Err(e) = init_schema(&conn) {
-                    let _ = init_tx.send(Err(e));
-                    return;
-                }
                 let _ = init_tx.send(Ok(()));
                 while let Some(job) = rx.blocking_recv() {
                     let _ = job(&conn);
@@ -82,7 +79,7 @@ impl DbHandle {
             })?;
 
         init_rx.recv()??;
-        Ok(Self { tx })
+        Ok(Self { tx, recovery_notice: None })
     }
 
     pub async fn run<T, F>(&self, f: F) -> Result<T>
@@ -503,6 +500,27 @@ impl DbHandle {
         .await
     }
 
+    /// The `limit` events just before `before_seq`, oldest first.
+    pub async fn list_events_before(
+        &self,
+        session_id: String,
+        before_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<CanonicalEvent>> {
+        self.run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, seq, payload_json, created_at
+                 FROM events WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+            )?;
+            let mut rows = stmt
+                .query_map(params![session_id, before_seq, limit as i64], event_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.reverse();
+            Ok(rows)
+        })
+        .await
+    }
+
     pub async fn list_user_messages(&self, session_id: String) -> Result<Vec<CanonicalEvent>> {
         self.run(move |conn| {
             let mut stmt = conn.prepare(
@@ -621,6 +639,18 @@ impl DbHandle {
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(Into::into)
+        })
+        .await
+    }
+
+    /// Rejects every approval still open. Only the process that asked can use the answer.
+    pub async fn reject_open_approvals(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        self.run(move |conn| {
+            Ok(conn.execute(
+                "UPDATE approvals SET status = 'rejected', resolved_at = ?1 WHERE status = 'pending'",
+                params![now],
+            )?)
         })
         .await
     }
@@ -811,111 +841,6 @@ impl DbHandle {
         })
         .await
     }
-}
-
-fn init_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;
-
-         CREATE TABLE IF NOT EXISTS projects (
-             id TEXT PRIMARY KEY,
-             name TEXT NOT NULL,
-             root_path TEXT NOT NULL,
-             is_git INTEGER NOT NULL DEFAULT 0,
-             default_branch TEXT NOT NULL DEFAULT 'main',
-             created_at TEXT NOT NULL
-         );
-
-         CREATE TABLE IF NOT EXISTS worktrees (
-             id TEXT PRIMARY KEY,
-             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-             name TEXT NOT NULL,
-             path TEXT NOT NULL,
-             branch TEXT NOT NULL,
-             is_main INTEGER NOT NULL DEFAULT 0,
-             created_at TEXT NOT NULL
-         );
-
-         CREATE TABLE IF NOT EXISTS sessions (
-             id TEXT PRIMARY KEY,
-             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-             worktree_id TEXT NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
-             parent_session_id TEXT,
-             handoff_from_session_id TEXT,
-             title TEXT NOT NULL,
-             agent_kind TEXT NOT NULL,
-             provider TEXT NOT NULL DEFAULT '',
-             model TEXT NOT NULL DEFAULT '',
-             command TEXT,
-             status TEXT NOT NULL DEFAULT 'idle',
-             unread INTEGER NOT NULL DEFAULT 0,
-             auto_approve INTEGER NOT NULL DEFAULT 0,
-             pty_id TEXT,
-             created_at TEXT NOT NULL,
-             updated_at TEXT NOT NULL
-         );
-
-         CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
-         CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
-
-         CREATE TABLE IF NOT EXISTS events (
-             id TEXT PRIMARY KEY,
-             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-             seq INTEGER NOT NULL,
-             payload_json TEXT NOT NULL,
-             created_at TEXT NOT NULL
-         );
-
-         CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
-
-         CREATE TABLE IF NOT EXISTS approvals (
-             id TEXT PRIMARY KEY,
-             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-             tool_name TEXT NOT NULL,
-             summary TEXT NOT NULL,
-             args_json TEXT NOT NULL,
-             status TEXT NOT NULL DEFAULT 'pending',
-             created_at TEXT NOT NULL,
-             resolved_at TEXT
-         );
-
-         CREATE TABLE IF NOT EXISTS handoffs (
-             id TEXT PRIMARY KEY,
-             source_session_id TEXT NOT NULL,
-             target_session_id TEXT NOT NULL,
-             packet_json TEXT NOT NULL,
-             created_at TEXT NOT NULL
-         );
-
-         CREATE TABLE IF NOT EXISTS agent_messages (
-             id TEXT PRIMARY KEY,
-             from_session_id TEXT NOT NULL,
-             to_session_id TEXT NOT NULL,
-             content TEXT NOT NULL,
-             created_at TEXT NOT NULL
-         );
-
-         CREATE TABLE IF NOT EXISTS bridges (
-             id TEXT PRIMARY KEY,
-             name TEXT NOT NULL,
-             kind TEXT NOT NULL,
-             host TEXT NOT NULL DEFAULT '127.0.0.1',
-             port INTEGER NOT NULL DEFAULT 8022,
-             username TEXT NOT NULL DEFAULT '',
-             distro TEXT NOT NULL DEFAULT 'ubuntu',
-             remote_workdir TEXT NOT NULL DEFAULT '~',
-             command TEXT NOT NULL DEFAULT 'claude',
-             created_at TEXT NOT NULL
-         );
-
-         CREATE TABLE IF NOT EXISTS settings (
-             key TEXT PRIMARY KEY,
-             value TEXT NOT NULL
-         );",
-    )?;
-    Ok(())
 }
 
 fn event_from_row(row: &rusqlite::Row) -> rusqlite::Result<CanonicalEvent> {

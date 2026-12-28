@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 Uri uri = request.getUrl();
-                if (uri != null && PrabuService.DAEMON_HOST.equals(uri.getHost())) {
+                if (isApp(uri)) {
                     return false;
                 }
                 if (uri != null) {
@@ -133,7 +133,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (url != null && url.startsWith(LOOPBACK_ORIGIN)) {
+                if (url != null && isApp(Uri.parse(url))) {
                     String js = "window.__PRABU_TOKEN__=" + quoteJs(hostToken)
                             + ";window.__PRABU_CAP__=" + quoteJs(capToken)
                             + ";if(window.history&&window.location.search.indexOf('token=')!==-1){"
@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             boolean ok = PrabuService.isDaemonHealthy(hostToken);
             if (ok || attempt >= 30) {
-                handler.post(() -> webView.loadUrl(LOOPBACK_ORIGIN + "/?token=" + Uri.encode(hostToken)));
+                handler.post(() -> webView.loadUrl(appUrl("")));
             } else {
                 handler.postDelayed(() -> waitForDaemonAndLoad(attempt + 1), 250);
             }
@@ -274,14 +274,23 @@ public class MainActivity extends Activity {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
+    /** The key to HostBridge goes in the fragment, which only the main frame can read. */
+    private String appUrl(String extraQuery) {
+        return LOOPBACK_ORIGIN + "/?token=" + Uri.encode(hostToken) + extraQuery + "#cap=" + capToken;
+    }
+
+    /** Dev servers and previews share this host, but only the daemon's port is the app. */
+    private static boolean isApp(Uri uri) {
+        return uri != null
+                && "http".equals(uri.getScheme())
+                && PrabuService.DAEMON_HOST.equals(uri.getHost())
+                && uri.getPort() == PrabuService.DAEMON_PORT
+                && uri.getUserInfo() == null;
+    }
+
     private final class HostBridge {
         private boolean checkCap(String cap) {
             return capToken != null && capToken.equals(cap);
-        }
-
-        @JavascriptInterface
-        public String getCapabilityToken() {
-            return capToken;
         }
 
         @JavascriptInterface
@@ -345,7 +354,7 @@ public class MainActivity extends Activity {
             handler.post(() -> {
                 if (webView != null) {
                     webView.clearCache(true);
-                    webView.loadUrl(LOOPBACK_ORIGIN + "/?token=" + Uri.encode(hostToken) + "&ota=" + System.currentTimeMillis());
+                    webView.loadUrl(appUrl("&ota=" + System.currentTimeMillis()));
                 }
             });
         }

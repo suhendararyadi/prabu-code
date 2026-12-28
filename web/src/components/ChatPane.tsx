@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowDown,
   ArrowRightLeft,
@@ -30,6 +31,7 @@ import {
   attachmentUrl,
   CanonicalEvent,
   FileEntry,
+  hostCap,
   NativeEngineStatus,
   Project,
   Session,
@@ -39,10 +41,14 @@ import { BottomSheet, SheetOptionRow } from "./BottomSheet";
 import { useEngineOptions } from "./engineOptions";
 import { ModelPicker, ModePicker } from "./ModelPicker";
 import { Activity } from "./Activity";
-import { chatEntries, joinMessage, splitMessage, summarizeActivity } from "./chatEntries";
+import { ChatEntry, chatEntries, joinMessage, splitMessage, summarizeActivity } from "./chatEntries";
 import { AssistantMessage, UserMessage } from "./ChatMessage";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { MarkdownBody } from "./MarkdownBody";
 import { Popover } from "./Popover";
+
+/** How close to the top of the chat earlier messages start to load. */
+const LOAD_EARLIER_PX = 400;
 
 interface SlashCommandItem {
   cmd: string;
@@ -93,6 +99,9 @@ interface ChatPaneProps {
   onOpenInspector: () => void;
   onOpenAdvancedNewSession: () => void;
   events: CanonicalEvent[];
+  hasEarlier: boolean;
+  /** Resolves to a function that adds the earlier messages, or null when that failed. */
+  onLoadEarlier: () => Promise<(() => void) | null>;
   approvals: ApprovalItem[];
   composerDraft: string;
   streamingText: string;
@@ -166,6 +175,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onOpenInspector,
   onOpenAdvancedNewSession,
   events,
+  hasEarlier,
+  onLoadEarlier,
   approvals,
   composerDraft,
   streamingText,
@@ -198,6 +209,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [showThinking, setShowThinking] = useState(false);
   const [sheet, setSheet] = useState<ComposerSheet>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const loadingEarlierRef = useRef(false);
   const [startingQuick, setStartingQuick] = useState(false);
   const [attachments, setAttachments] = useState<string[]>([]);
   /** What was in the composer before a sent message was put there to edit. */
@@ -224,7 +237,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }, [composerDraft]);
 
   const hasNativeVoice = useMemo(() => {
-    const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+    const cap = hostCap();
     try {
       return !!(cap && window.PrabuHost?.hasVoiceDictation?.(cap));
     } catch {
@@ -255,7 +268,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const handleStartVoice = () => {
     if (!voiceSupported) return;
     if (hasNativeVoice) {
-      const cap = window.__PRABU_CAP__ || window.PrabuHost?.getCapabilityToken?.() || "";
+      const cap = hostCap();
       if (cap && window.PrabuHost?.startVoiceDictation?.(cap, "")) {
         setVoiceListening(true);
         window.setTimeout(() => setVoiceListening(false), 15000);
@@ -440,6 +453,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     setIsNearBottom(dist < 96);
+    if (el.scrollTop < LOAD_EARLIER_PX) void loadEarlier();
+  };
+
+  const loadEarlier = async () => {
+    if (!hasEarlier || loadingEarlierRef.current) return;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    const show = await onLoadEarlier();
+    const el = scrollRef.current;
+    const belowTop = el ? el.scrollHeight - el.scrollTop : 0;
+    flushSync(() => {
+      show?.();
+      setLoadingEarlier(false);
+    });
+    // The messages being read stay where they are.
+    if (el) el.scrollTop = el.scrollHeight - belowTop;
+    loadingEarlierRef.current = false;
   };
 
   const scrollToBottom = () => {
@@ -590,6 +620,142 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const canSend = (!!composerDraft.trim() || attachments.length > 0) && !startingQuick && !uploadingImage;
 
   const showHomeCanvas = !session || (groupedEntries.length === 0 && !isWorking);
+
+  const renderEntry = (entry: ChatEntry) => {
+    if (entry.kind === "assistant") {
+      return <AssistantMessage text={entry.text} />;
+    }
+    if (entry.kind === "activity") {
+      return <Activity steps={entry.steps} live={!!isWorking && entry === lastEntry} />;
+    }
+
+    const ev = entry.event;
+    const p = ev.payload;
+    switch (p.type) {
+      case "user_message":
+        return (
+          <UserMessage
+            message={p.text}
+            fromTerminal={p.terminal}
+            onEdit={() => editMessage(p.text)}
+            onRetry={
+              ev.id === lastUserMessageId && !isWorking ? () => retryMessage(p.text) : undefined
+            }
+          />
+        );
+      case "approval_request": {
+        const pending = pendingForSession.get(p.approval_id);
+        return (
+          <div className="approval-card">
+            <div className="approval-head">
+              <ShieldAlert size={16} />
+              <span>Permission needed</span>
+              <span className="mono-badge">{p.tool_name}</span>
+            </div>
+            <div className="approval-summary mono">{p.summary}</div>
+            {pending && (
+              <div className="approval-actions">
+                <button
+                  className="btn-approval btn-reject"
+                  onClick={() => onResolveApproval(p.approval_id, false)}
+                >
+                  <X size={15} /> Reject
+                </button>
+                <button
+                  className="btn-approval btn-allow"
+                  onClick={() => onResolveApproval(p.approval_id, true)}
+                >
+                  <Check size={15} /> Allow
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      }
+      case "approval_decision":
+        return (
+          <div className="system-pill">
+            {p.approved ? "Allowed" : "Rejected"}
+            {p.reason ? ` — ${p.reason}` : ""}
+          </div>
+        );
+      case "handoff_notice":
+        return (
+          <button
+            className="handoff-banner"
+            onClick={() => onJumpSession(p.peer_session_id)}
+          >
+            <ArrowRightLeft size={14} />
+            <span>
+              {p.direction === "outgoing" ? "Handed off to" : "Continued from"}{" "}
+              <strong>{p.peer_agent}</strong> · {p.summary}
+            </span>
+          </button>
+        );
+      case "agent_message":
+        return (
+          <div className="agent-msg-card">
+            <div className="agent-msg-head">
+              <MessageSquareShare size={13} />
+              <span>Agent message</span>
+            </div>
+            <div className="prewrap">{p.text}</div>
+          </div>
+        );
+      case "system_notice": {
+        const showAgyLogin = p.level === "error" && needsAgyLoginHint(p.text);
+        const showCodexLogin =
+          p.level === "error" && !showAgyLogin && needsCodexLoginHint(p.text);
+        const showClaudeLogin =
+          p.level === "error" &&
+          !showAgyLogin &&
+          !showCodexLogin &&
+          needsClaudeLoginHint(p.text);
+        const showSetup =
+          p.level === "error" &&
+          !showAgyLogin &&
+          !showCodexLogin &&
+          !showClaudeLogin &&
+          needsClaudeInstallHint(p.text);
+        const isRichNotice =
+          p.level !== "error" &&
+          (p.text.includes("\n") || p.text.startsWith("**Plan**"));
+        return (
+          <div className="system-notice-wrap">
+            {isRichNotice ? (
+              <div className="system-pill level-plan">
+                <MarkdownBody text={p.text} />
+              </div>
+            ) : (
+              <div className={`system-pill level-${p.level}`}>{p.text}</div>
+            )}
+            {showAgyLogin && (
+              <button className="btn-sm btn-secondary" onClick={onLaunchAgyTui}>
+                <Terminal size={13} /> Open AGY Login
+              </button>
+            )}
+            {showCodexLogin && (
+              <button className="btn-sm btn-secondary" onClick={onLaunchCodexTui}>
+                <Terminal size={13} /> Open Codex Login
+              </button>
+            )}
+            {showClaudeLogin && (
+              <button className="btn-sm btn-secondary" onClick={onLaunchClaudeTui}>
+                <Terminal size={13} /> Open Claude Login
+              </button>
+            )}
+            {showSetup && (
+              <button className="btn-sm btn-primary" onClick={onOpenClaudeSettings}>
+                Open Engines
+              </button>
+            )}
+          </div>
+        );
+      }
+      default:
+        return null;
+    }
+  };
 
   return (
     <div className="chat-pane">
@@ -752,149 +918,27 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             </div>
           ) : (
-            groupedEntries.map((entry) => {
-              if (entry.kind === "assistant") {
-                return <AssistantMessage key={entry.id} text={entry.text} />;
-              }
-              if (entry.kind === "activity") {
-                return (
-                  <Activity
-                    key={entry.id}
-                    steps={entry.steps}
-                    live={!!isWorking && entry === lastEntry}
-                  />
-                );
-              }
-
-              const ev = entry.event;
-              const p = ev.payload;
-              switch (p.type) {
-                case "user_message":
-                  return (
-                    <UserMessage
-                      key={ev.id}
-                      message={p.text}
-                      fromTerminal={p.terminal}
-                      onEdit={() => editMessage(p.text)}
-                      onRetry={
-                        ev.id === lastUserMessageId && !isWorking ? () => retryMessage(p.text) : undefined
-                      }
-                    />
-                  );
-                case "approval_request": {
-                  const pending = pendingForSession.get(p.approval_id);
-                  return (
-                    <div key={ev.id} className="approval-card">
-                      <div className="approval-head">
-                        <ShieldAlert size={16} />
-                        <span>Permission needed</span>
-                        <span className="mono-badge">{p.tool_name}</span>
-                      </div>
-                      <div className="approval-summary mono">{p.summary}</div>
-                      {pending && (
-                        <div className="approval-actions">
-                          <button
-                            className="btn-approval btn-reject"
-                            onClick={() => onResolveApproval(p.approval_id, false)}
-                          >
-                            <X size={15} /> Reject
-                          </button>
-                          <button
-                            className="btn-approval btn-allow"
-                            onClick={() => onResolveApproval(p.approval_id, true)}
-                          >
-                            <Check size={15} /> Allow
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-                case "approval_decision":
-                  return (
-                    <div key={ev.id} className="system-pill">
-                      {p.approved ? "Allowed" : "Rejected"}
-                      {p.reason ? ` — ${p.reason}` : ""}
-                    </div>
-                  );
-                case "handoff_notice":
-                  return (
-                    <button
-                      key={ev.id}
-                      className="handoff-banner"
-                      onClick={() => onJumpSession(p.peer_session_id)}
-                    >
-                      <ArrowRightLeft size={14} />
-                      <span>
-                        {p.direction === "outgoing" ? "Handed off to" : "Continued from"}{" "}
-                        <strong>{p.peer_agent}</strong> · {p.summary}
-                      </span>
-                    </button>
-                  );
-                case "agent_message":
-                  return (
-                    <div key={ev.id} className="agent-msg-card">
-                      <div className="agent-msg-head">
-                        <MessageSquareShare size={13} />
-                        <span>Agent message</span>
-                      </div>
-                      <div className="prewrap">{p.text}</div>
-                    </div>
-                  );
-                case "system_notice": {
-                  const showAgyLogin = p.level === "error" && needsAgyLoginHint(p.text);
-                  const showCodexLogin =
-                    p.level === "error" && !showAgyLogin && needsCodexLoginHint(p.text);
-                  const showClaudeLogin =
-                    p.level === "error" &&
-                    !showAgyLogin &&
-                    !showCodexLogin &&
-                    needsClaudeLoginHint(p.text);
-                  const showSetup =
-                    p.level === "error" &&
-                    !showAgyLogin &&
-                    !showCodexLogin &&
-                    !showClaudeLogin &&
-                    needsClaudeInstallHint(p.text);
-                  const isRichNotice =
-                    p.level !== "error" &&
-                    (p.text.includes("\n") || p.text.startsWith("**Plan**"));
-                  return (
-                    <div key={ev.id} className="system-notice-wrap">
-                      {isRichNotice ? (
-                        <div className="system-pill level-plan">
-                          <MarkdownBody text={p.text} />
-                        </div>
-                      ) : (
-                        <div className={`system-pill level-${p.level}`}>{p.text}</div>
-                      )}
-                      {showAgyLogin && (
-                        <button className="btn-sm btn-secondary" onClick={onLaunchAgyTui}>
-                          <Terminal size={13} /> Open AGY Login
-                        </button>
-                      )}
-                      {showCodexLogin && (
-                        <button className="btn-sm btn-secondary" onClick={onLaunchCodexTui}>
-                          <Terminal size={13} /> Open Codex Login
-                        </button>
-                      )}
-                      {showClaudeLogin && (
-                        <button className="btn-sm btn-secondary" onClick={onLaunchClaudeTui}>
-                          <Terminal size={13} /> Open Claude Login
-                        </button>
-                      )}
-                      {showSetup && (
-                        <button className="btn-sm btn-primary" onClick={onOpenClaudeSettings}>
-                          Open Engines
-                        </button>
-                      )}
-                    </div>
-                  );
-                }
-                default:
-                  return null;
-              }
-            })
+            <>
+              {hasEarlier && (
+                <button
+                  type="button"
+                  className="load-earlier"
+                  onClick={loadEarlier}
+                  disabled={loadingEarlier}
+                >
+                  {loadingEarlier ? "Loading earlier messages…" : "Show earlier messages"}
+                </button>
+              )}
+              {groupedEntries.map((entry) => (
+                <ErrorBoundary
+                  key={entry.kind === "event" ? entry.event.id : entry.id}
+                  name="message"
+                  compact
+                >
+                  {renderEntry(entry)}
+                </ErrorBoundary>
+              ))}
+            </>
           )}
 
           {isWorking && (
