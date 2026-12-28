@@ -1,5 +1,6 @@
 use crate::auth::agent_may_call;
 use crate::claude_terminal;
+use crate::engine_options;
 use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
@@ -144,6 +145,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sessions/:id/spawn-worker", post(spawn_worker_handler))
         .route("/api/sessions/:id/handoff", post(handoff_handler))
         .route("/api/sessions/:id/message", post(agent_message_handler))
+        .route("/api/options", get(get_new_chat_options).post(set_new_chat_option))
+        .route("/api/sessions/:id/options", get(get_session_options).post(set_session_option))
         .route("/api/sessions/:id/acp/options", get(get_acp_options))
         .route("/api/sessions/:id/acp/option", post(set_acp_option_handler))
         .route("/api/sessions/:id/model", post(set_session_model_handler))
@@ -1244,6 +1247,10 @@ struct CreateSessionBody {
     command: Option<String>,
     #[serde(default)]
     auto_approve: Option<bool>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 async fn create_session(
@@ -1273,6 +1280,13 @@ async fn create_session(
     let auto_approve = body
         .auto_approve
         .unwrap_or_else(|| crate::state::normalize_permission_profile(&profile) == "full_auto");
+    let provider = engine_options::resolve_provider(&state, &kind, &body.provider).await;
+    let (model, effort) = if body.model.trim().is_empty() {
+        let last = engine_options::last_choice(&state, &kind, &provider).await;
+        (last.model, body.effort.unwrap_or(last.effort))
+    } else {
+        (body.model, body.effort.unwrap_or_default())
+    };
     let now = Utc::now();
     let session = Session {
         id: Uuid::new_v4().to_string(),
@@ -1286,12 +1300,8 @@ async fn create_session(
             body.title.trim().to_string()
         },
         agent_kind: kind.clone(),
-        provider: if body.provider.trim().is_empty() {
-            kind.default_provider().to_string()
-        } else {
-            body.provider
-        },
-        model: body.model,
+        provider,
+        model,
         command: body
             .command
             .filter(|s| !s.trim().is_empty())
@@ -1307,6 +1317,10 @@ async fn create_session(
         Ok(s) => s,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    if let Err(e) = engine_options::start_with(&state, &session, &effort, body.mode).await {
+        let _ = state.db.delete_session(session.id).await;
+        return err_resp(StatusCode::BAD_REQUEST, e);
+    }
     state.emit(WsBroadcast::SessionUpdated {
         session: session.clone(),
     });
@@ -1613,6 +1627,104 @@ async fn resolve_approval(
     }
 }
 
+#[derive(Deserialize)]
+struct OptionsQuery {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    agent_kind: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    project_id: String,
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(Deserialize)]
+struct SetOptionBody {
+    #[serde(default)]
+    agent_kind: String,
+    #[serde(default)]
+    provider: String,
+    option: String,
+    value: String,
+}
+
+async fn get_new_chat_options(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<OptionsQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let project = state.db.get_project(q.project_id).await.ok().flatten();
+    let folder = project.map(|p| PathBuf::from(p.root_path));
+    let kind = AgentKind::parse(&q.agent_kind);
+    Json(engine_options::for_new_chat(&state, &kind, &q.provider, folder, q.refresh).await)
+        .into_response()
+}
+
+async fn set_new_chat_option(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<SetOptionBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let kind = AgentKind::parse(&body.agent_kind);
+    match engine_options::choose_for_new_chats(
+        &state,
+        &kind,
+        &body.provider,
+        &body.option,
+        &body.value,
+    )
+    .await
+    {
+        Ok(options) => Json(options).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn get_session_options(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<OptionsQuery>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match state.db.get_session(id).await {
+        Ok(Some(s)) => Json(engine_options::for_session(&state, &s, q.refresh).await).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "session not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn set_session_option(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<SetOptionBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(session) = state.db.get_session(id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "session not found");
+    };
+    match engine_options::choose(&state, &session, &body.option, &body.value).await {
+        Ok(options) => Json(options).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 async fn get_acp_options(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1735,32 +1847,17 @@ async fn update_session_config_handler(
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
     }
-    if let Some(mode) = body.claude_mode.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        let allowed = ["acceptEdits", "auto", "plan", "bypassPermissions", "default"];
-        if !allowed.contains(&mode.as_str()) {
-            return err_resp(StatusCode::BAD_REQUEST, "invalid claude_mode");
-        }
-        if let Err(e) = state.db.set_setting(format!("claude_mode:{id}"), mode).await {
-            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
-        }
-    }
-    if let Some(sandbox) = body.codex_sandbox.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        let allowed = ["danger-full-access", "workspace-write", "read-only"];
-        if !allowed.contains(&sandbox.as_str()) {
-            return err_resp(StatusCode::BAD_REQUEST, "invalid codex_sandbox");
-        }
-        if let Err(e) = state.db.set_setting(format!("codex_sandbox:{id}"), sandbox).await {
-            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    for mode in [body.claude_mode, body.codex_sandbox].into_iter().flatten() {
+        let mode = mode.trim();
+        if !mode.is_empty() {
+            if let Err(e) = engine_options::set_native_mode(&state, &existing, mode).await {
+                return err_resp(StatusCode::BAD_REQUEST, e);
+            }
         }
     }
-    if let Some(effort_raw) = body.codex_effort {
-        let effort = effort_raw.trim().to_string();
-        let allowed = ["", "low", "medium", "high", "xhigh"];
-        if !allowed.contains(&effort.as_str()) {
-            return err_resp(StatusCode::BAD_REQUEST, "invalid codex_effort");
-        }
-        if let Err(e) = state.db.set_setting(format!("codex_effort:{id}"), effort).await {
-            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    if let Some(effort) = body.codex_effort {
+        if let Err(e) = engine_options::choose(&state, &existing, "effort", effort.trim()).await {
+            return err_resp(StatusCode::BAD_REQUEST, e);
         }
     }
     match state.db.get_session(id).await {
@@ -1785,26 +1882,8 @@ async fn get_claude_config_handler(
     let Some(sess) = state.db.get_session(id.clone()).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "session not found");
     };
-    let stored_mode = match state
-        .db
-        .get_setting(format!("claude_mode:{id}"))
-        .await
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(v) => v,
-        None => {
-            let profile = state
-                .db
-                .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            crate::state::default_claude_mode_for_profile(&profile, sess.auto_approve).into()
-        }
-    };
+    let stored_mode =
+        engine_options::native_mode(&state, &AgentKind::ClaudeBridge, Some(&sess)).await;
     let claude_session_id = state
         .db
         .get_setting(format!("claude_sid:{id}"))
@@ -1831,33 +1910,10 @@ async fn get_codex_config_handler(
     let Some(sess) = state.db.get_session(id.clone()).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "session not found");
     };
-    let sandbox_mode = match state
-        .db
-        .get_setting(format!("codex_sandbox:{id}"))
-        .await
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(v) => v,
-        None => {
-            let profile = state
-                .db
-                .get_setting(crate::state::SETTING_PERMISSION_PROFILE.into())
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            crate::state::default_codex_sandbox_for_profile(&profile, sess.auto_approve).into()
-        }
-    };
-    let reasoning_effort = state
-        .db
-        .get_setting(format!("codex_effort:{id}"))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let sandbox_mode =
+        engine_options::native_mode(&state, &AgentKind::CodexCli, Some(&sess)).await;
+    let reasoning_effort =
+        engine_options::saved_options(&state, &sess).await.remove("effort").unwrap_or_default();
     let codex_session_id = state
         .db
         .get_setting(format!("codex_sid:{id}"))

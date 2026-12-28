@@ -434,6 +434,7 @@ echo '{"type":"result","response":"ignored duplicate","sessionId":"zc-sess-99","
             history: Vec::new(),
             max_turns: 4,
             resume_session_id: None,
+            options: vec![],
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (_ctx, crx) = watch::channel(false);

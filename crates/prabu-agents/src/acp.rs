@@ -1,3 +1,4 @@
+use crate::options::acp_option_id;
 use crate::{AgentStreamEvent, AgentTurnRequest, EventSender, ToolExecutor};
 use anyhow::{anyhow, Result};
 use prabu_core::SessionStatus;
@@ -261,12 +262,23 @@ impl AcpManager {
         executor: Arc<dyn ToolExecutor>,
         cancel: watch::Receiver<bool>,
     ) -> Result<AcpSessionInfo> {
+        let mut cancel_apply = cancel.clone();
         let entry = self
-            .get_or_spawn_conn(req, None, executor, cancel)
+            .get_or_spawn_conn(req, None, executor.clone(), cancel)
             .await?;
         let _guard = entry.acquire_guard();
-        let conn = entry.conn.lock().await;
+        let mut conn = entry.conn.lock().await;
+        // They may have been changed while the last turn was running.
+        apply_saved_options(&mut conn, req, None, &executor, &mut cancel_apply).await;
         Ok(conn.info.clone())
+    }
+
+    /// The session's options as last reported, or `None` while a turn is running or when
+    /// no agent process is open.
+    pub async fn current_options(&self, session_id: &str) -> Option<Vec<AcpConfigOption>> {
+        let entry = self.conns.lock().await.get(session_id).cloned()?;
+        let conn = entry.conn.try_lock().ok()?;
+        Some(conn.info.config_options.clone())
     }
 
     pub async fn set_option(
@@ -318,6 +330,9 @@ impl AcpManager {
             if let Ok(mut sink) = conn.stderr_sink.lock() {
                 *sink = Some(events.clone());
             }
+
+            // Choices made while the previous turn was still running.
+            apply_saved_options(&mut conn, req, Some(&events), &executor, &mut cancel).await;
 
             if conn.info.acp_session_id != "default" && !conn.info.acp_session_id.trim().is_empty() {
                 let current_model = conn
@@ -704,30 +719,7 @@ impl AcpManager {
         conn.info.acp_session_id = acp_sid;
         conn.info.config_options = parse_session_options(&result_val);
 
-        // Apply persisted session model best-effort if advertised and different from current.
-        if !req.model.trim().is_empty() && req.model.trim() != "default" {
-            if let Some(model_opt) = conn
-                .info
-                .config_options
-                .iter()
-                .find(|o| o.id == "model" || o.category == "model")
-            {
-                if model_opt.current_value != req.model.trim() {
-                    let target_id = model_opt.id.clone();
-                    let target_val = req.model.trim().to_string();
-                    let _ = apply_option_on_conn(
-                        &mut conn,
-                        &req.session_id,
-                        &target_id,
-                        &target_val,
-                        events.as_ref(),
-                        &executor,
-                        &mut cancel,
-                    )
-                    .await;
-                }
-            }
-        }
+        apply_saved_options(&mut conn, req, events.as_ref(), &executor, &mut cancel).await;
 
         if let Some(ev) = events.as_ref() {
             let current_model = conn
@@ -1030,6 +1022,36 @@ fn json_scalar_to_string(val: Option<&Value>) -> String {
         Some(Value::Bool(b)) => b.to_string(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
+    }
+}
+
+/// Brings the agent in line with what was chosen in Prabu Code. Agents start every process
+/// with their own defaults. A choice the agent does not offer is left out.
+async fn apply_saved_options(
+    conn: &mut AcpConnection,
+    req: &AgentTurnRequest,
+    events: Option<&EventSender>,
+    executor: &Arc<dyn ToolExecutor>,
+    cancel: &mut watch::Receiver<bool>,
+) {
+    let model = Some(("model", req.model.trim())).filter(|(_, m)| !m.is_empty() && *m != "default");
+    let others = req.options.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    for (name, value) in model.into_iter().chain(others) {
+        let options = &conn.info.config_options;
+        let Some(option) = acp_option_id(options, name).and_then(|id| options.iter().find(|o| o.id == id))
+        else {
+            continue;
+        };
+        let offered = name == "model" || option.options.iter().any(|c| c.value == value);
+        if option.current_value == value || !offered {
+            continue;
+        }
+        let id = option.id.clone();
+        if let Err(e) =
+            apply_option_on_conn(conn, &req.session_id, &id, value, events, executor, cancel).await
+        {
+            tracing::warn!("{} did not accept {id}={value}: {e:#}", conn.info.agent_name);
+        }
     }
 }
 
@@ -1681,6 +1703,7 @@ mod tests {
             resume_session_id: None,
             history: vec![],
             max_turns: 4,
+            options: vec![],
         }
     }
 
