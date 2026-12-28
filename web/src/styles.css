@@ -458,8 +458,10 @@ code {
   transition: background 0.14s ease, transform 0.1s ease;
 }
 
-.sidebar-new-chat-btn:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .sidebar-new-chat-btn:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .sidebar-new-chat-btn:active {
@@ -519,9 +521,11 @@ code {
   border-radius: 8px;
 }
 
-.text-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .text-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .project-controls {
@@ -577,9 +581,11 @@ code {
   font-size: 13px;
 }
 
-.empty-pill:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .empty-pill:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 /* Pending Permissions in Sidebar */
@@ -707,8 +713,10 @@ code {
   transition: background 0.12s ease;
 }
 
-.session-row:hover {
-  background: var(--bg-panel);
+@media (hover: hover) {
+  .session-row:hover {
+    background: var(--bg-panel);
+  }
 }
 
 .session-row.active {
@@ -788,10 +796,16 @@ code {
   }
 }
 
-.session-del-btn:hover,
 .session-del-btn.confirm {
   color: var(--danger-fg);
   background: var(--danger-bg);
+}
+
+@media (hover: hover) {
+  .session-del-btn:hover {
+    color: var(--danger-fg);
+    background: var(--danger-bg);
+  }
 }
 
 .status-dot {
@@ -839,9 +853,11 @@ code {
   min-height: 40px;
 }
 
-.sidebar-footer-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .sidebar-footer-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 /* ---- Single-Row Top Header ---- */
@@ -890,8 +906,10 @@ code {
   transition: background 0.12s ease;
 }
 
-.session-heading-btn:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .session-heading-btn:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .session-heading {
@@ -989,9 +1007,11 @@ code {
   transition: background 0.12s ease, color 0.12s ease, transform 0.1s ease;
 }
 
-.icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .icon-btn:active {
@@ -1026,8 +1046,10 @@ code {
   min-height: 40px;
 }
 
-.btn-primary:hover {
-  background: var(--cta-hover);
+@media (hover: hover) {
+  .btn-primary:hover {
+    background: var(--cta-hover);
+  }
 }
 
 .btn-secondary {
@@ -1039,8 +1061,10 @@ code {
   min-height: 40px;
 }
 
-.btn-secondary:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .btn-secondary:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .btn-sm {
@@ -1063,9 +1087,11 @@ code {
   color: var(--cta-fg);
 }
 
-.btn-allow:hover,
-.btn-approve:hover {
-  background: var(--cta-hover);
+@media (hover: hover) {
+  .btn-allow:hover,
+  .btn-approve:hover {
+    background: var(--cta-hover);
+  }
 }
 
 .btn-reject {
@@ -1074,8 +1100,10 @@ code {
   color: var(--text-primary);
 }
 
-.btn-reject:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .btn-reject:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .mono-badge {
@@ -1200,9 +1228,11 @@ code {
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-.workspace-pill:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .workspace-pill:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .chat-welcome h1 {
@@ -1247,9 +1277,11 @@ code {
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
-.quick-agent-pill:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .quick-agent-pill:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
 }
 
 .quick-agent-pill.active {
@@ -1278,8 +1310,10 @@ code {
   padding: 2px 6px;
 }
 
-.inline-setup-link:hover {
-  color: var(--text-primary);
+@media (hover: hover) {
+  .inline-setup-link:hover {
+    color: var(--text-primary);
+  }
 }
 
 .starter-grid {
@@ -1304,9 +1338,11 @@ code {
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
 }
 
-.starter-chip:hover {
-  background: var(--bg-elevated);
-  border-color: var(--border-strong);
+@media (hover: hover) {
+  .starter-chip:hover {
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
+  }
 }
 
 .starter-chip:active {
@@ -1437,9 +1473,11 @@ code {
   color: inherit;
 }
 
-.msg-action:hover {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .msg-action:hover {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+  }
 }
 
 .msg-origin {
@@ -1591,8 +1629,10 @@ code {
   background: var(--table-stripe);
 }
 
-.md-table tbody tr:hover {
-  background: var(--table-hover);
+@media (hover: hover) {
+  .md-table tbody tr:hover {
+    background: var(--table-hover);
+  }
 }
 
 .md-blockquote {
@@ -1654,9 +1694,11 @@ code {
   border-radius: 6px;
 }
 
-.md-copy-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .md-copy-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .md-code-pre {
@@ -1692,7 +1734,7 @@ code {
   max-width: 100%;
   min-height: 32px;
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 7px;
   padding: 4px 8px;
   margin-left: -8px;
@@ -1703,9 +1745,11 @@ code {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.activity-line:not(:disabled):hover {
-  background: var(--bg-panel);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .activity-line:not(:disabled):hover {
+    background: var(--bg-panel);
+    color: var(--text-primary);
+  }
 }
 
 .activity-line:disabled {
@@ -1715,6 +1759,7 @@ code {
 
 .activity-line svg {
   flex-shrink: 0;
+  align-self: center;
 }
 
 .activity-line .closed {
@@ -1890,9 +1935,11 @@ code {
   transition: background 0.12s ease;
 }
 
-.handoff-banner:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .handoff-banner:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .handoff-banner strong {
@@ -1979,8 +2026,10 @@ code {
   transition: transform 0.12s ease, background 0.12s ease;
 }
 
-.scroll-bottom-fab:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .scroll-bottom-fab:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .scroll-bottom-fab:active {
@@ -2065,10 +2114,16 @@ code {
   transition: background 0.12s ease, color 0.12s ease, transform 0.1s ease;
 }
 
-.composer-icon-btn:hover,
 .composer-icon-btn.active {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+@media (hover: hover) {
+  .composer-icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .composer-icon-btn:active {
@@ -2098,10 +2153,16 @@ code {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.composer-pill:hover,
 .composer-pill[aria-expanded="true"] {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+@media (hover: hover) {
+  .composer-pill:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .composer-pill .truncate {
@@ -2146,8 +2207,10 @@ code {
   color: var(--text-primary);
 }
 
-.menu-row:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .menu-row:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .menu-row.selected {
@@ -2277,8 +2340,10 @@ code {
   color: var(--cta-fg);
 }
 
-.btn-send-circle:hover:not(:disabled) {
-  background: var(--cta-hover);
+@media (hover: hover) {
+  .btn-send-circle:hover:not(:disabled) {
+    background: var(--cta-hover);
+  }
 }
 
 .btn-send-circle:disabled {
@@ -2397,8 +2462,10 @@ code {
   transition: background 0.1s ease;
 }
 
-.sheet-option-row:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .sheet-option-row:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .sheet-option-row.selected {
@@ -2807,9 +2874,11 @@ code {
   text-align: left;
 }
 
-.file-row:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .file-row:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .file-row.active {
@@ -3067,8 +3136,10 @@ code {
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-.agent-pick-card:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .agent-pick-card:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .agent-pick-card.active {
@@ -3107,8 +3178,10 @@ code {
   min-height: 34px;
 }
 
-.advanced-toggle:hover {
-  color: var(--text-primary);
+@media (hover: hover) {
+  .advanced-toggle:hover {
+    color: var(--text-primary);
+  }
 }
 
 .advanced-section {
@@ -3636,9 +3709,11 @@ code {
   align-self: flex-start;
 }
 
-.more-keys-toggle:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .more-keys-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .segmented-control {
@@ -3662,8 +3737,10 @@ code {
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
-.seg-btn:hover {
-  color: var(--text-primary);
+@media (hover: hover) {
+  .seg-btn:hover {
+    color: var(--text-primary);
+  }
 }
 
 .seg-btn.active {
@@ -3729,10 +3806,16 @@ code {
   background: transparent;
 }
 
-.composer-popover-row:hover,
 .composer-popover-row.active {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+@media (hover: hover) {
+  .composer-popover-row:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .popover-cmd {
@@ -3965,9 +4048,14 @@ code {
   transition: background 0.12s ease;
 }
 
-.changed-file-row:hover,
 .changed-file-row.active {
   background: var(--bg-hover);
+}
+
+@media (hover: hover) {
+  .changed-file-row:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .stage-check {
@@ -4297,9 +4385,11 @@ code {
   background: transparent;
 }
 
-.split-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+@media (hover: hover) {
+  .split-tab:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .split-tab.active {
@@ -4369,9 +4459,14 @@ code {
   color: var(--text-primary);
 }
 
-.palette-row:hover,
 .palette-row.active {
   background: var(--bg-hover);
+}
+
+@media (hover: hover) {
+  .palette-row:hover {
+    background: var(--bg-hover);
+  }
 }
 
 .palette-icon {

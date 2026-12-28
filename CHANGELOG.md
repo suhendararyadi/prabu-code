@@ -4,6 +4,13 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Buttons That Stayed Lit**: on a touch screen a button kept its highlight after you tapped it, so a closed panel looked open.
+- **Readable Commands**: a command an agent ran is shown with the agent's own description when there is one, and opens as plain text instead of JSON.
+- **Names of Tools**: web searches, web pages, MCP tools and AGY's tools are named for what they do, instead of "Searched files" or the whole command.
+
 ## [1.5.0] - 2026-12-28
 
 ### Added

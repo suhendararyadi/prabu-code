@@ -148,128 +148,85 @@ function isGenericToolLabel(label: string): boolean {
   );
 }
 
-function summarizeToolArgs(args: Record<string, unknown>): string {
-  const raw =
-    args.file_path ??
-    args.path ??
-    args.command ??
-    args.query ??
-    args.pattern ??
-    args.url ??
-    args.title ??
-    args.goal ??
-    "";
-  if (typeof raw === "string" && raw.trim()) {
-    const s = raw.trim().replace(/\s+/g, " ");
-    return s.length > 56 ? `${s.slice(0, 54)}…` : s;
-  }
-  if (Array.isArray(args.locations) && args.locations.length > 0) {
-    const first = args.locations[0];
-    if (first && typeof first === "object" && "path" in first && typeof first.path === "string") {
-      const p = first.path.trim();
-      return p.length > 56 ? `${p.slice(0, 54)}…` : p;
-    }
-  }
-  return "";
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function firstText(args: Record<string, unknown>, ...names: string[]): string {
+  return names.map((name) => text(args[name])).find(Boolean) ?? "";
+}
+
+// Engines name the same input differently: Claude, OpenCode and AGY, in that order.
+const commandOf = (args: Record<string, unknown>) => firstText(args, "command", "CommandLine");
+
+function pathOf(args: Record<string, unknown>): string {
+  const path = firstText(args, "file_path", "path", "filePath", "Path");
+  if (path || !Array.isArray(args.locations)) return path;
+  return text((args.locations[0] as { path?: unknown } | undefined)?.path);
 }
 
 export function formatToolInputPreview(args: Record<string, unknown>): string {
-  const keys = Object.keys(args || {});
-  if (keys.length === 0) return "";
-  if (keys.length === 1 && keys[0] === "command" && typeof args.command === "string") {
-    return args.command;
-  }
-  return JSON.stringify(args, null, 2);
+  if (Object.keys(args).length === 0) return "";
+  return commandOf(args) || JSON.stringify(args, null, 2);
 }
 
-function basenameLike(raw: string): string {
-  const clean = raw.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!clean.includes("/")) return clean;
-  const parts = clean.split("/").filter(Boolean);
-  return parts[parts.length - 1] || clean;
+function fileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-type ToolCategory = "read" | "edit" | "cmd" | "search" | "other";
+type ToolCategory = "read" | "edit" | "cmd" | "search" | "web" | "other";
 
-export function humanizeTool(step: ToolStep): {
+interface ToolWords {
   verb: string;
   activeVerb: string;
   target: string;
   category: ToolCategory;
-} {
-  const name = (step.toolName || "").trim();
-  const low = name.toLowerCase();
-  const rawHint = summarizeToolArgs(step.args || {});
+}
 
-  let verb = name.replace(/[_-]+/g, " ").trim() || "Action";
-  let activeVerb = verb;
-  let category: ToolCategory = "other";
+export function humanizeTool({ toolName, args }: ToolStep): ToolWords {
+  const words = (category: ToolCategory, verb: string, activeVerb: string, target: string) => ({
+    category,
+    verb,
+    activeVerb,
+    target: target.replace(/\s+/g, " "),
+  });
+  const low = toolName.trim().toLowerCase();
+  const has = (...parts: string[]) => parts.some((part) => low.includes(part));
+  const command = commandOf(args);
+  const path = pathOf(args);
+  const about = firstText(args, "description", "toolSummary", "title", "goal");
 
-  if (
-    low.includes("read_file") ||
-    low === "read" ||
-    low.includes("view_file") ||
-    low.includes("cat_file")
-  ) {
-    verb = "Read file";
-    activeVerb = "Reading file";
-    category = "read";
-  } else if (
-    low.includes("edit") ||
-    low.includes("write") ||
-    low.includes("patch") ||
-    low.includes("str_replace") ||
-    low.includes("create_file") ||
-    low.includes("replace_file")
-  ) {
-    verb = "Edited file";
-    activeVerb = "Editing file";
-    category = "edit";
-  } else if (
-    low.includes("bash") ||
-    low.includes("shell") ||
-    low.includes("execute") ||
-    low.includes("run_command") ||
-    low === "exec" ||
-    low === "command"
-  ) {
-    verb = "Ran command";
-    activeVerb = "Running command";
-    category = "cmd";
-  } else if (
-    low.includes("grep") ||
-    low.includes("glob") ||
-    low.includes("search") ||
-    low.includes("find") ||
-    low.includes("list_files") ||
-    low === "rg" ||
-    low === "ls"
-  ) {
-    verb = "Searched files";
-    activeVerb = "Searching files";
-    category = "search";
-  } else if (
-    low.startsWith("prabu_") ||
-    low.includes("handoff") ||
-    low.includes("spawn") ||
-    low.includes("board")
-  ) {
-    verb = "Workspace action";
-    activeVerb = "Updating workspace";
-    category = "other";
-  } else if (verb.length > 0) {
-    verb = verb.charAt(0).toUpperCase() + verb.slice(1);
-    activeVerb = verb;
+  const mcpTool = low.startsWith("mcp__") ? toolName.split("__").pop() : text(args.ToolName);
+  if (mcpTool) return words("other", "Used", "Using", mcpTool.replace(/[_-]+/g, " "));
+
+  if (command || has("bash", "shell", "run_command") || ["exec", "execute", "command"].includes(low)) {
+    return words("cmd", "Ran command", "Running command", about || command);
   }
-
-  let target = rawHint;
-  if ((category === "read" || category === "edit") && rawHint) {
-    target = basenameLike(rawHint);
-  } else if (category === "cmd" && rawHint.length > 44) {
-    target = `${rawHint.slice(0, 42)}…`;
+  if (has("websearch", "web_search")) {
+    return words("search", "Searched the web", "Searching the web", firstText(args, "query"));
   }
+  if (has("webfetch", "web_fetch") || low === "fetch") {
+    return words("web", "Opened web page", "Opening web page", firstText(args, "url") || about);
+  }
+  if (low === "toolsearch") return words("other", "Loaded tools", "Loading tools", "");
+  if (low === "skill") return words("other", "Used skill", "Using skill", firstText(args, "skill", "name"));
+  if (low === "agent" || low === "task") return words("other", "Ran agent", "Running agent", about);
+  if (has("todo")) return words("other", "Updated tasks", "Updating tasks", "");
+  if (has("edit", "write", "patch", "str_replace", "create_file", "replace_file")) {
+    return words("edit", "Edited file", "Editing file", fileName(path) || about);
+  }
+  // AGY calls a tool that reads by the file it opens, such as "File main.go".
+  if (low === "read" || has("read_file", "view_file", "cat_file") || (path && low.startsWith("file "))) {
+    return words("read", "Read file", "Reading file", fileName(path) || about);
+  }
+  if (has("grep", "glob", "search", "find", "list_files") || low === "rg" || low === "ls") {
+    return words("search", "Searched files", "Searching files", firstText(args, "pattern", "query") || path || about);
+  }
+  if (low.startsWith("prabu_")) return words("other", "Used", "Using", toolName.replace(/[_-]+/g, " "));
 
-  return { verb, activeVerb, target, category };
+  const name = toolName.replace(/[_-]+/g, " ").trim() || "Action";
+  const verb = name.charAt(0).toUpperCase() + name.slice(1);
+  return words("other", verb, verb, about || path || firstText(args, "query", "url", "pattern"));
 }
 
 const SUMMARY: Record<ToolCategory, (count: number) => string> = {
@@ -277,6 +234,7 @@ const SUMMARY: Record<ToolCategory, (count: number) => string> = {
   edit: (n) => `edited ${n} file${n > 1 ? "s" : ""}`,
   cmd: (n) => `ran ${n} command${n > 1 ? "s" : ""}`,
   search: (n) => `searched ${n} time${n > 1 ? "s" : ""}`,
+  web: (n) => `opened ${n} web page${n > 1 ? "s" : ""}`,
   other: (n) => `used ${n} tool${n > 1 ? "s" : ""}`,
 };
 
@@ -295,9 +253,8 @@ export function summarizeActivity(steps: ActivityStep[], live: boolean) {
   for (const step of tools) {
     const { category } = humanizeTool(step);
     // The same file read or edited twice is still one file.
-    const path = step.args.file_path ?? step.args.path;
-    const countsFiles = category === "read" || category === "edit";
-    const item = countsFiles && typeof path === "string" ? path : step.id;
+    const path = category === "read" || category === "edit" ? pathOf(step.args) : "";
+    const item = path || step.id;
     found.set(category, (found.get(category) ?? new Set()).add(item));
   }
   const title = [...found].map(([category, { size }]) => SUMMARY[category](size)).join(", ");
