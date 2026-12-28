@@ -177,6 +177,8 @@ pub fn agent_may_call(method: &Method, path: &str) -> bool {
             | ("POST", ["api", "sessions", _, "spawn-worker" | "handoff" | "message"])
             | ("GET" | "PUT", ["api", "projects", _, "board", _])
             | ("GET", ["api", "worktrees", _, "diff"])
+            | ("GET", ["api", "running"])
+            | ("POST", ["api", "running", _, "stop"])
             | ("POST", ["api", "host", "open-url"])
     )
 }

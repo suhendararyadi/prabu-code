@@ -2343,10 +2343,16 @@ async fn stop_running(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
     AxumPath(pid): AxumPath<i32>,
+    caller: Option<Extension<AgentCaller>>,
     Json(body): Json<StopBody>,
 ) -> Response {
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
+    }
+    if let Some(Extension(AgentCaller(id))) = caller {
+        if let Err(e) = running::name_for_agent(&state, &id, pid, body.started).await {
+            return err_resp(StatusCode::FORBIDDEN, e);
+        }
     }
     match running::stop(&state, pid, body.started).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),

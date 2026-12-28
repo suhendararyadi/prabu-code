@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Agents See What Is Running**: with `prabu_process_list` an agent finds a server that is already there, also one from an earlier chat, instead of starting a second one on the same port. With `prabu_process_stop` it can stop servers of its own project, but no agents, terminals or programs of other projects.
+
 ## [1.8.0] - 2026-12-28
 
 ### Added

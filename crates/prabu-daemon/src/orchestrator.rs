@@ -4,6 +4,7 @@ use crate::handoff::{
     context_packet, digest_session, files_modified_since, is_brief, original_request,
     recorded_files, shorten_strings, truncate_text, written_files,
 };
+use crate::running;
 use crate::state::{
     engine_secret_keys, terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS,
 };
@@ -2227,6 +2228,30 @@ impl DaemonToolExecutor {
                 git::require_repo(&wt_root)?;
                 let diff = git::unified_diff(&wt_root, fp)?;
                 Ok(diff)
+            }
+            "prabu_process_list" => {
+                Ok(serde_json::to_string_pretty(&running::list(&self.state).await?)?)
+            }
+            "prabu_process_stop" => {
+                let number = |key: &str| {
+                    args.get(key).and_then(Value::as_u64).ok_or_else(|| anyhow!("missing {key}"))
+                };
+                let (pid, started) = (i32::try_from(number("pid")?)?, number("started")?);
+                let name = running::name_for_agent(&self.state, session_id, pid, started).await?;
+                let allowed = self
+                    .request_permission(
+                        session_id,
+                        "prabu_process_stop",
+                        &format!("Stop {name}"),
+                        args.clone(),
+                        cancel,
+                    )
+                    .await;
+                if !allowed {
+                    return Err(anyhow!("user rejected stopping {name}"));
+                }
+                running::stop(&self.state, pid, started).await?;
+                Ok(format!("Stopped {name}"))
             }
             other => Err(anyhow!("unknown tool: {other}")),
         }

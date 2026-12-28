@@ -208,6 +208,12 @@ impl DaemonClient {
                 };
                 self.get_json(&path).await
             }
+            "prabu_process_list" => self.get_json("/api/running").await,
+            "prabu_process_stop" => {
+                let pid = args.get("pid").and_then(Value::as_i64);
+                let pid = pid.ok_or_else(|| anyhow!("missing pid"))?;
+                self.post_json(&format!("/api/running/{pid}/stop"), args.clone()).await
+            }
             _ => Err(anyhow!("unknown Prabu MCP tool: {name}")),
         }
     }
@@ -333,6 +339,23 @@ pub fn mcp_tools() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "prabu_process_list",
+            "description": "List the running agents, terminals and servers with their ports, folder and the session that started them. Servers outlive the turn that started them, so look here before you start one.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "prabu_process_stop",
+            "description": "Stop a server or other background program of this project, with everything it started.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "integer" },
+                    "started": { "type": "integer", "description": "From prabu_process_list" }
+                },
+                "required": ["pid", "started"]
+            }
+        }),
     ]
 }
 
@@ -415,7 +438,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn mcp_initialize_and_tools_list_expose_9_tools() {
+    async fn mcp_initialize_and_tools_list_expose_every_tool() {
         let client = DaemonClient::new("http://127.0.0.1:45207".into(), "tok".into(), "s1".into());
         let init = handle_mcp_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
@@ -439,7 +462,7 @@ mod tests {
         .await
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         assert!(tools.iter().any(|t| t["name"] == "prabu_handoff"));
         assert!(tools.iter().any(|t| t["name"] == "prabu_git_diff"));
     }

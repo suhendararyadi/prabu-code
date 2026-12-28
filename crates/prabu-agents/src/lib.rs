@@ -212,7 +212,8 @@ pub fn build_default_system_prompt(session_id: &str, worktree_path: &std::path::
          Active Worktree: {}\n\n\
          You have workspace tools (`read_file`, `write_file`, `edit_file`, `list_files`, `search_text`, `run_shell`) \
          and inter-agent orchestration tools (`prabu_session_list`, `prabu_session_read`, `prabu_spawn_worker`, \
-         `prabu_handoff`, `prabu_send_message`, `prabu_wait`, `prabu_board_read`, `prabu_board_write`).\n\
+         `prabu_handoff`, `prabu_send_message`, `prabu_wait`, `prabu_board_read`, `prabu_board_write`, \
+         `prabu_process_list`, `prabu_process_stop`).\n\
          Collaborate clearly: record key architecture decisions in `DECISIONS.md` and task progress in `BOARD.md`. \
          When delegating subtasks, spawn workers in isolated Git worktrees.",
         worktree_path.display()

@@ -387,6 +387,7 @@ mod tests {
             ("GET", "/api/projects/proj/board/PLAN.md", json!({})),
             ("PUT", "/api/projects/proj/board/PLAN.md", json!({ "content": "# Plan" })),
             ("GET", "/api/worktrees/wt/diff", json!({})),
+            ("GET", "/api/running", json!({})),
         ] {
             let res = call(method, path, &asks, body).await;
             assert_eq!(res.status(), 200, "{method} {path}");
