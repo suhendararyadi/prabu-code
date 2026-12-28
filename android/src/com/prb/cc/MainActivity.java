@@ -19,10 +19,13 @@ import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -40,6 +43,10 @@ public class MainActivity extends Activity {
     private static final String KEY_THEME = "resolved_theme";
     private static final String LOOPBACK_ORIGIN = "http://" + PrabuService.DAEMON_HOST + ":" + PrabuService.DAEMON_PORT;
 
+    private static final String RETRY_URL = "prabu:retry";
+    /** Quarter-second tries before the waiting page is shown. */
+    private static final int QUIET_ATTEMPTS = 30;
+
     private static volatile boolean foreground = false;
 
     private WebView webView;
@@ -47,6 +54,8 @@ public class MainActivity extends Activity {
     private String hostToken;
     private String capToken;
     private String pendingApkFileName;
+    private boolean waiting;
+    private boolean waitingPageShown;
     private ValueCallback<Uri[]> filePathCallback;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -63,12 +72,7 @@ public class MainActivity extends Activity {
         capToken = generateCapToken();
 
         // Start the foreground Rust daemon service.
-        Intent svc = new Intent(this, PrabuService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svc);
-        } else {
-            startService(svc);
-        }
+        PrabuService.retryNow(this);
 
         webView = new WebView(this);
         SharedPreferences prefs = getSharedPreferences(PREFS_UI, MODE_PRIVATE);
@@ -122,6 +126,10 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 Uri uri = request.getUrl();
+                if (uri != null && RETRY_URL.equals(uri.toString())) {
+                    PrabuService.retryNow(MainActivity.this);
+                    return true;
+                }
                 if (isApp(uri)) {
                     return false;
                 }
@@ -132,8 +140,19 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame() && isApp(request.getUrl())) {
+                    showWaitingPage();
+                    startWaiting();
+                }
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 if (url != null && isApp(Uri.parse(url))) {
+                    if (!waiting) {
+                        view.clearHistory();
+                    }
                     String js = "window.__PRABU_TOKEN__=" + quoteJs(hostToken)
                             + ";window.__PRABU_CAP__=" + quoteJs(capToken)
                             + ";if(window.history&&window.location.search.indexOf('token=')!==-1){"
@@ -147,18 +166,62 @@ public class MainActivity extends Activity {
         });
 
         setContentView(webView);
-        waitForDaemonAndLoad(0);
+        startWaiting();
     }
 
-    private void waitForDaemonAndLoad(int attempt) {
+    /** Opens the app as soon as the daemon answers, however long that takes. */
+    private void startWaiting() {
+        if (waiting) return;
+        waiting = true;
+        waitForDaemon(0);
+    }
+
+    private void waitForDaemon(int attempt) {
         new Thread(() -> {
-            boolean ok = PrabuService.isDaemonHealthy(hostToken);
-            if (ok || attempt >= 30) {
-                handler.post(() -> webView.loadUrl(appUrl("")));
-            } else {
-                handler.postDelayed(() -> waitForDaemonAndLoad(attempt + 1), 250);
-            }
-        }).start();
+            boolean healthy = PrabuService.isDaemonHealthy(hostToken);
+            handler.post(() -> {
+                if (isDestroyed()) return;
+                if (healthy) {
+                    waiting = false;
+                    waitingPageShown = false;
+                    webView.loadUrl(appUrl(""));
+                    return;
+                }
+                if (attempt >= QUIET_ATTEMPTS || PrabuService.problem() != null) {
+                    showWaitingPage();
+                    updateWaitingPage();
+                }
+                handler.postDelayed(() -> waitForDaemon(attempt + 1), attempt < QUIET_ATTEMPTS ? 250 : 1000);
+            });
+        }, "prabu-wait-daemon").start();
+    }
+
+    /** Stands in for the app while the daemon is down, instead of the error page of the browser. */
+    private void showWaitingPage() {
+        if (waitingPageShown) return;
+        waitingPageShown = true;
+        boolean light = "light".equals(getSharedPreferences(PREFS_UI, MODE_PRIVATE).getString(KEY_THEME, "dark"));
+        String html = "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>"
+                + "body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;"
+                + "gap:16px;padding:24px;box-sizing:border-box;text-align:center;font:16px/1.5 sans-serif;"
+                + (light ? "background:#fff;color:#141416}" : "background:#111112;color:#ececee}")
+                + "#reason{max-width:640px;font:13px/1.5 monospace;overflow-wrap:anywhere}"
+                + "a{padding:12px 20px;border-radius:10px;text-decoration:none;"
+                + (light ? "background:#141416;color:#fff}" : "background:#f4f4f5;color:#111112}")
+                + "[hidden]{display:none}</style>"
+                + "<div id=title>Starting Prabu engine…</div><div id=reason></div>"
+                + "<a id=retry hidden href='" + RETRY_URL + "'>Try again now</a>";
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+    }
+
+    private void updateWaitingPage() {
+        String problem = PrabuService.problem();
+        String title = problem == null ? "Starting Prabu engine…"
+                : "Prabu engine stopped. It is started again automatically.";
+        webView.evaluateJavascript("(function(){var t=document.getElementById('title');if(!t)return;"
+                + "t.textContent=" + JSONObject.quote(title) + ";"
+                + "document.getElementById('reason').textContent=" + JSONObject.quote(problem == null ? "" : problem) + ";"
+                + "document.getElementById('retry').hidden=" + (problem == null) + ";})()", null);
     }
 
     @Override
@@ -166,6 +229,9 @@ public class MainActivity extends Activity {
         super.onResume();
         foreground = true;
         PrabuService.cancelAttentionNotification(this);
+        if (PrabuService.problem() != null) {
+            PrabuService.retryNow(this);
+        }
         if (webView != null) {
             webView.onResume();
             webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('prabu:host-resume'));", null);

@@ -696,7 +696,7 @@ impl AcpManager {
             });
             send_json_line(&mut conn.stdin, &new_session_req).await?;
             let is_agy = req.provider.eq_ignore_ascii_case("agy")
-                || split_command(&conn.command_key.split('|').next().unwrap_or(""))
+                || split_command(conn.command_key.split('|').next().unwrap_or(""))
                     .first()
                     .and_then(|bin| Path::new(bin).file_name().and_then(|n| n.to_str()))
                     .map(|n| n.eq_ignore_ascii_case("agy") || n.eq_ignore_ascii_case("antigravity"))
@@ -2031,10 +2031,10 @@ for line in sys.stdin:
                         saw_diff = true;
                     }
                 }
-                AgentStreamEvent::Notice { text, .. } => {
-                    if text.contains("- [x] Inspect repo") && text.contains("- [ ] **Write patch**") {
-                        saw_plan = true;
-                    }
+                AgentStreamEvent::Notice { text, .. }
+                    if text.contains("- [x] Inspect repo") && text.contains("- [ ] **Write patch**") =>
+                {
+                    saw_plan = true;
                 }
                 _ => {}
             }

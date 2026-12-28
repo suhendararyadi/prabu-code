@@ -814,11 +814,11 @@ for line in sys.stdin:
             let done = orchestrator::wait_for_sessions(&self.state, &ids, 15).await.unwrap();
             assert_eq!(done[0].status, SessionStatus::Done);
             let events = self.state.db.list_events(session.id.clone(), 200).await.unwrap();
-            let answers = events.into_iter().filter_map(|e| match e.payload {
+            let mut answers = events.into_iter().filter_map(|e| match e.payload {
                 CanonicalEventKind::AssistantMessage { text } => Some(text),
                 _ => None,
             });
-            answers.last().unwrap_or_default()
+            answers.next_back().unwrap_or_default()
         }
 
         async fn ask(&self, session: &Session, prompt: &str) -> String {

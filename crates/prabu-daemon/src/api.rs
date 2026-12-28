@@ -355,10 +355,8 @@ async fn create_project(
         }
     }
     let mut is_git = git::is_git_repo(&root);
-    if body.init_git && !is_git {
-        if git::init_repo(&root).is_ok() {
-            is_git = true;
-        }
+    if body.init_git && !is_git && git::init_repo(&root).is_ok() {
+        is_git = true;
     }
     let default_branch = if is_git {
         git::current_branch(&root).unwrap_or_else(|_| "main".into())
@@ -981,7 +979,7 @@ fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
     if clean.is_empty() {
         return Ok(Vec::new());
     }
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return Err("invalid base64 length".into());
     }
     fn val(b: u8) -> Option<u8> {
@@ -995,7 +993,7 @@ fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let a = val(chunk[0]).ok_or_else(|| "invalid base64 char".to_string())?;
         let b = val(chunk[1]).ok_or_else(|| "invalid base64 char".to_string())?;
         let pad_c = chunk[2] == b'=';

@@ -472,8 +472,8 @@ where
         }
         hasher.update(&chunk);
         bytes.extend_from_slice(&chunk);
-        if total > 0 {
-            let pct = ((downloaded.saturating_mul(75)) / total).min(75) as u8 + 5;
+        if let Some(done) = downloaded.saturating_mul(75).checked_div(total) {
+            let pct = done.min(75) as u8 + 5;
             if pct >= last_pct.saturating_add(5) {
                 last_pct = pct;
                 on_progress("downloading", pct, format!("Downloading Web UI… {pct}%"));
@@ -623,8 +623,8 @@ where
         }
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
-        if total > 0 {
-            let pct = ((downloaded.saturating_mul(90)) / total).min(90) as u8 + 2;
+        if let Some(done) = downloaded.saturating_mul(90).checked_div(total) {
+            let pct = done.min(90) as u8 + 2;
             if pct >= last_pct.saturating_add(5) {
                 last_pct = pct;
                 on_progress("downloading", pct, format!("Downloading APK… {pct}%"));

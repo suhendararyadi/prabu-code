@@ -679,12 +679,11 @@ mod tests {
                     assert_eq!(output, "ok");
                     saw_tool_result = true;
                 }
-                AgentStreamEvent::SessionMeta { external_session_id, model } => {
+                AgentStreamEvent::SessionMeta { external_session_id, model }
                     if external_session_id.as_deref() == Some("cid-42")
-                        && model.as_deref() == Some("claude-opus-5-6")
-                    {
-                        saw_meta = true;
-                    }
+                        && model.as_deref() == Some("claude-opus-5-6") =>
+                {
+                    saw_meta = true;
                 }
                 _ => {}
             }

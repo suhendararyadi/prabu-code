@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(worker.parent_session_id.as_deref(), Some("sess-coord"));
 
         // Wait for worker completion
-        let waited = orchestrator::wait_for_sessions(&state, &[worker.id.clone()], 10)
+        let waited = orchestrator::wait_for_sessions(&state, std::slice::from_ref(&worker.id), 10)
             .await
             .unwrap();
         assert_eq!(waited.len(), 1);
@@ -1061,7 +1061,7 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-77","is_erro
             .await
             .unwrap();
         assert_eq!(turn1.status(), 200);
-        let waited1 = orchestrator::wait_for_sessions(&state, &[sess.id.clone()], 10)
+        let waited1 = orchestrator::wait_for_sessions(&state, std::slice::from_ref(&sess.id), 10)
             .await
             .unwrap();
         assert_eq!(waited1[0].status, SessionStatus::Done);
@@ -1074,7 +1074,7 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-77","is_erro
             .await
             .unwrap();
         assert_eq!(turn2.status(), 200);
-        let waited2 = orchestrator::wait_for_sessions(&state, &[sess.id.clone()], 10)
+        let waited2 = orchestrator::wait_for_sessions(&state, std::slice::from_ref(&sess.id), 10)
             .await
             .unwrap();
         assert_eq!(waited2[0].status, SessionStatus::Done);
@@ -1576,7 +1576,7 @@ else:
             .await
             .unwrap();
         assert_eq!(agy_turn.status(), 200);
-        let agy_waited = orchestrator::wait_for_sessions(&state, &[agy_sess.id.clone()], 10)
+        let agy_waited = orchestrator::wait_for_sessions(&state, std::slice::from_ref(&agy_sess.id), 10)
             .await
             .unwrap();
         assert_eq!(agy_waited[0].status, SessionStatus::Done);
@@ -1666,7 +1666,7 @@ else:
             .await
             .unwrap();
         assert_eq!(c_turn1.status(), 200);
-        let c_w1 = orchestrator::wait_for_sessions(&state, &[codex_sess.id.clone()], 10)
+        let c_w1 = orchestrator::wait_for_sessions(&state, std::slice::from_ref(&codex_sess.id), 10)
             .await
             .unwrap();
         assert_eq!(c_w1[0].status, SessionStatus::Done);
@@ -1679,7 +1679,7 @@ else:
             .await
             .unwrap();
         assert_eq!(c_turn2.status(), 200);
-        let c_w2 = orchestrator::wait_for_sessions(&state, &[codex_sess.id.clone()], 10)
+        let c_w2 = orchestrator::wait_for_sessions(&state, std::slice::from_ref(&codex_sess.id), 10)
             .await
             .unwrap();
         assert_eq!(c_w2[0].status, SessionStatus::Done);

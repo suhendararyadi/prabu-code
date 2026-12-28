@@ -10,8 +10,8 @@
   --border-subtle: rgba(255, 255, 255, 0.055);
   --border-strong: rgba(255, 255, 255, 0.18);
   --text-primary: #ececee;
-  --text-secondary: #a1a1aa;
-  --text-muted: #76767f;
+  --text-secondary: #b0b0b9;
+  --text-muted: #94949d;
   --logo-fg: #ffffff;
   --accent: #f4f4f5;
   --accent-hover: #ffffff;
@@ -71,7 +71,7 @@
   --border-strong: rgba(0, 0, 0, 0.18);
   --text-primary: #141416;
   --text-secondary: #52525b;
-  --text-muted: #71717a;
+  --text-muted: #65656e;
   --logo-fg: #000000;
   --accent: #141416;
   --accent-hover: #000000;

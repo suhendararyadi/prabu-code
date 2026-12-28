@@ -40,11 +40,11 @@ struct NativeCodexMeta {
 pub fn detect_codex_target() -> &'static str {
     #[cfg(target_arch = "x86_64")]
     {
-        return "x86_64-unknown-linux-musl";
+        "x86_64-unknown-linux-musl"
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        return "aarch64-unknown-linux-musl";
+        "aarch64-unknown-linux-musl"
     }
 }
 
@@ -362,8 +362,7 @@ where
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
         if downloaded >= next_log {
-            if total > 0 {
-                let pct = (downloaded * 100) / total;
+            if let Some(pct) = (downloaded * 100).checked_div(total) {
                 on_log(format!(
                     "Downloading Codex CLI: {} MB / {} MB ({pct}%)",
                     downloaded / (1024 * 1024),
