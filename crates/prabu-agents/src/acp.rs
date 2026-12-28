@@ -71,25 +71,25 @@ fn is_known_auth_hint_provider(provider: &str) -> bool {
 fn format_acp_auth_hint(provider: &str, message: &str) -> String {
     match provider.to_ascii_lowercase().as_str() {
         "agy" | "antigravity" => format!(
-            "AGY CLI authentication required (-32000): {message}. Open Terminal and run 'agy login' (or configure GEMINI_API_KEY in Settings -> Engines)."
+            "AGY CLI authentication required (-32000): {message}. Open Terminal and run 'agy login' (or configure GEMINI_API_KEY in Settings -> API keys)."
         ),
         "kilo" | "kilocode" => format!(
-            "Kilo Code authentication required (-32000): {message}. Open Terminal and run 'kilo' to sign in (or configure KILOCODE_API_KEY in Settings -> Engines)."
+            "Kilo Code authentication required (-32000): {message}. Open Terminal and run 'kilo' to sign in (or configure KILOCODE_API_KEY in Settings -> API keys)."
         ),
         "qwen" => format!(
-            "Qwen Code authentication required (-32000): {message}. Open Terminal and run 'qwen' -> /auth (or configure DASHSCOPE_API_KEY in Settings -> Engines)."
+            "Qwen Code authentication required (-32000): {message}. Open Terminal and run 'qwen' -> /auth (or configure DASHSCOPE_API_KEY in Settings -> API keys)."
         ),
         "kimi" => format!(
-            "Kimi Code authentication required (-32000): {message}. Open Terminal and run 'kimi' -> /login (or configure MOONSHOT_API_KEY in Settings -> Engines)."
+            "Kimi Code authentication required (-32000): {message}. Open Terminal and run 'kimi' -> /login (or configure MOONSHOT_API_KEY in Settings -> API keys)."
         ),
         "minimax" | "mcode" => format!(
-            "MiniMax Code authentication required (-32000): {message}. Open Terminal and run 'mcode' to sign in (or configure MINIMAX_API_KEY in Settings -> Engines)."
+            "MiniMax Code authentication required (-32000): {message}. Open Terminal and run 'mcode' to sign in (or configure MINIMAX_API_KEY in Settings -> API keys)."
         ),
         "deepseek" | "dsh" => format!(
-            "DeepSeek Harness authentication required (-32000): {message}. Open Terminal to configure dsh auth (or configure DEEPSEEK_API_KEY in Settings -> Engines)."
+            "DeepSeek Harness authentication required (-32000): {message}. Open Terminal to configure dsh auth (or configure DEEPSEEK_API_KEY in Settings -> API keys)."
         ),
         "openclaw" => format!(
-            "OpenClaw authentication required (-32000): {message}. Open Terminal and check 'openclaw gateway' / provider keys in Settings -> Engines."
+            "OpenClaw authentication required (-32000): {message}. Open Terminal and check 'openclaw gateway' / provider keys in Settings -> API keys."
         ),
         "hermes" => format!(
             "Hermes Agent authentication required (-32000): {message}. Open Terminal and run 'hermes' to configure providers or login."
@@ -130,6 +130,8 @@ struct AcpConnection {
     lines: tokio::io::Lines<BufReader<ChildStdout>>,
     next_id: u64,
     command_key: String,
+    /// The keys it was started with. A running process does not see later changes.
+    secrets: HashMap<String, String>,
     info: AcpSessionInfo,
     prompt_count: u64,
     stderr_sink: Arc<StdMutex<Option<EventSender>>>,
@@ -485,6 +487,7 @@ impl AcpManager {
             let reusable = {
                 let mut conn = entry.conn.lock().await;
                 conn.command_key == command_key
+                    && conn.secrets == req.secrets
                     && conn.child.try_wait().ok().flatten().is_none()
             };
             if reusable {
@@ -569,6 +572,7 @@ impl AcpManager {
             lines: BufReader::new(stdout).lines(),
             next_id: 1,
             command_key,
+            secrets: req.secrets.clone(),
             info: AcpSessionInfo {
                 acp_session_id: "default".into(),
                 agent_name: bin.to_string(),
@@ -1836,6 +1840,7 @@ for line in sys.stdin:
         }
         assert!(t1.contains("turn=1") && t1.contains("model=opencode/free-b") && t1.contains("mode=plan"));
 
+        let crx3 = crx.clone();
         let (tx2, mut rx2) = mpsc::unbounded_channel();
         mgr.run_prompt(&req, tx2, Arc::new(DummyExec), crx)
             .await
@@ -1850,6 +1855,19 @@ for line in sys.stdin:
         let pid2 = t2.split_whitespace().next().unwrap();
         assert_eq!(pid1, pid2, "ACP child process must stay persistent across turns");
         assert!(t2.contains("turn=2"));
+
+        // A key saved in the meantime has to reach the agent.
+        let mut req = req;
+        req.secrets.insert("DEEPSEEK_API_KEY".into(), "new".into());
+        let (tx3, mut rx3) = mpsc::unbounded_channel();
+        mgr.run_prompt(&req, tx3, Arc::new(DummyExec), crx3).await.unwrap();
+        let mut t3 = String::new();
+        while let Ok(ev) = rx3.try_recv() {
+            if let AgentStreamEvent::Text(s) = ev {
+                t3.push_str(&s);
+            }
+        }
+        assert_ne!(pid1, t3.split_whitespace().next().unwrap());
         mgr.close_session("persist-1").await;
         let _ = std::fs::remove_file(&script_path);
     }

@@ -1,3 +1,5 @@
+import type { KeyStatuses } from "./keys";
+
 export type AgentKind =
   | "open_code_acp"
   | "agy_cli"
@@ -276,7 +278,7 @@ export interface DaemonInfo {
   codex_native?: NativeCodexStatus;
   engines?: NativeEngineStatus[];
   max_workers: number;
-  secrets: Record<string, { configured: boolean; hint: string }>;
+  secrets: KeyStatuses;
   /** Set when the chat database was damaged and had to be replaced. */
   recovery_notice?: string | null;
 }
@@ -787,15 +789,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ command, cwd, session_id }),
     }),
-  getNativeClaudeStatus: () => req<NativeClaudeStatus>("/api/claude-native/status"),
-  installNativeClaude: () =>
-    req<{ job_id: string }>("/api/claude-native/install", { method: "POST" }),
-  getNativeAgyStatus: () => req<NativeAgyStatus>("/api/agy-native/status"),
-  installNativeAgy: () =>
-    req<{ job_id: string }>("/api/agy-native/install", { method: "POST" }),
-  getNativeCodexStatus: () => req<NativeCodexStatus>("/api/codex-native/status"),
-  installNativeCodex: () =>
-    req<{ job_id: string }>("/api/codex-native/install", { method: "POST" }),
   getEnginesStatus: () => req<NativeEngineStatus[]>("/api/engines/status"),
   installEngine: (id: string) =>
     req<{ job_id: string }>(`/api/engines/${encodeURIComponent(id)}/install`, { method: "POST" }),
@@ -803,9 +796,9 @@ export const api = {
   upsertBridge: (b: Partial<BridgeConfig> & { name: string; kind: BridgeConfig["kind"] }) =>
     req<BridgeConfig>("/api/bridges", { method: "POST", body: JSON.stringify(b) }),
   deleteBridge: (id: string) => req<{ ok: boolean }>(`/api/bridges/${id}`, { method: "DELETE" }),
-  getSecrets: () => req<Record<string, { configured: boolean; hint: string }>>("/api/secrets"),
+  getSecrets: () => req<KeyStatuses>("/api/secrets"),
   updateSecrets: (updates: Record<string, string>) =>
-    req<Record<string, { configured: boolean; hint: string }>>("/api/secrets", {
+    req<KeyStatuses>("/api/secrets", {
       method: "POST",
       body: JSON.stringify(updates),
     }),

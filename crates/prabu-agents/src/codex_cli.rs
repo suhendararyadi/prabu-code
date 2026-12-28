@@ -403,7 +403,7 @@ pub fn parse_codex_jsonl_line(
             }
             let rendered = if is_auth_error_text(msg) {
                 format!(
-                    "{msg}\nOpen Term and run 'codex login' (or 'codex login --device-auth'), or add OPENAI_API_KEY in Settings -> Providers."
+                    "{msg}\nOpen Term and run 'codex login' (or 'codex login --device-auth'), or add OPENAI_API_KEY in Settings -> API keys."
                 )
             } else {
                 msg.to_string()
@@ -589,7 +589,7 @@ pub async fn run_codex_cli_turn(
         }
         if is_auth_error_text(combined) {
             return Err(anyhow!(
-                "Codex CLI authentication required. Open Term and run 'codex login' (or 'codex login --device-auth'), or add OPENAI_API_KEY in Settings -> Providers.\n{combined}"
+                "Codex CLI authentication required. Open Term and run 'codex login' (or 'codex login --device-auth'), or add OPENAI_API_KEY in Settings -> API keys.\n{combined}"
             ));
         }
         if !combined.is_empty() {
