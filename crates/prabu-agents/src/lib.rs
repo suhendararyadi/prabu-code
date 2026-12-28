@@ -150,13 +150,7 @@ pub fn build_handoff_context_packet(
         out.push('\n');
     }
 
-    if !packet.touched_files.is_empty() {
-        out.push_str("## Touched Files\n");
-        for f in &packet.touched_files {
-            out.push_str(&format!("- `{}`\n", f.trim()));
-        }
-        out.push('\n');
-    }
+    out.push_str(&touched_files_section(&packet.touched_files));
 
     if !packet.git_diff_excerpt.trim().is_empty() {
         out.push_str("## Current Uncommitted Git Diff (Excerpt)\n```diff\n");
@@ -176,6 +170,23 @@ pub fn build_handoff_context_packet(
 
     out.push_str("## Next Instructions\n");
     out.push_str(packet.next_instructions.trim());
+    out.push('\n');
+    out
+}
+
+/// Lists what a session changed. Empty when it changed nothing.
+pub fn touched_files_section(files: &[String]) -> String {
+    const MAX_LISTED: usize = 40;
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("## Touched Files\n");
+    for file in files.iter().take(MAX_LISTED) {
+        out.push_str(&format!("- `{}`\n", file.trim()));
+    }
+    if files.len() > MAX_LISTED {
+        out.push_str(&format!("- and {} more\n", files.len() - MAX_LISTED));
+    }
     out.push('\n');
     out
 }

@@ -77,6 +77,14 @@ export interface FilesChanged {
   restored?: boolean;
 }
 
+export interface OutsideFolder {
+  path: string;
+  is_repo: boolean;
+  /** Relative to `path`. The first files only, when there are very many. */
+  files: string[];
+  file_count: number;
+}
+
 export type CanonicalEventKind =
   | { type: "user_message"; text: string; terminal?: boolean }
   | { type: "assistant_message"; text: string }
@@ -101,7 +109,9 @@ export type CanonicalEventKind =
     }
   | { type: "agent_message"; from_session_id: string; to_session_id: string; text: string }
   | { type: "system_notice"; level: string; text: string }
-  | FilesChanged;
+  | FilesChanged
+  /** Files that changed outside the project folder, which Undo does not cover. */
+  | { type: "changed_outside"; folders: OutsideFolder[] };
 
 export interface CanonicalEvent {
   id: string;

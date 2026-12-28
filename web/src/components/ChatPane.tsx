@@ -44,7 +44,7 @@ import { Activity } from "./Activity";
 import { ChatEntry, chatEntries, joinMessage, splitMessage, summarizeActivity } from "./chatEntries";
 import { AssistantMessage, UserMessage } from "./ChatMessage";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { FileChanges } from "./FileChanges";
+import { FileChanges, OutsideChanges } from "./FileChanges";
 import { MarkdownBody } from "./MarkdownBody";
 import { Popover } from "./Popover";
 
@@ -95,6 +95,7 @@ interface ChatPaneProps {
   onSelectQuickAgent: (kind: AgentKind) => void;
   onSelectProject: (id: string) => void;
   onNewProject: () => void;
+  onOpenFolder: (path: string) => void;
   onQuickStartPrompt: (prompt: string, agentOverride?: AgentKind, mode?: string) => Promise<void>;
   onRegisterOverlayCloser: (fn: (() => boolean) | null) => void;
   onOpenInspector: () => void;
@@ -171,6 +172,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onSelectQuickAgent,
   onSelectProject,
   onNewProject,
+  onOpenFolder,
   onQuickStartPrompt,
   onRegisterOverlayCloser,
   onOpenInspector,
@@ -758,6 +760,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         return (
           <FileChanges event={ev} change={p} latest={latestChange ?? ev} busy={!!isWorking} />
         );
+      case "changed_outside":
+        return <OutsideChanges folders={p.folders} onOpenFolder={onOpenFolder} />;
       default:
         return null;
     }

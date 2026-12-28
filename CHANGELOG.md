@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Changes Outside the Project**: when an agent changes files in another folder, the chat now names the folder and the files, says that Undo does not cover them, and offers to open a Git repository as a project of its own. Deleted files and changes made in a terminal are not listed.
+
+### Changed
+- **Opening the Same Folder Twice** goes to the project that already has it, instead of adding a second one.
+
+### Fixed
+- **Context From Another Session** listed every uncommitted file of the project, often a hundred of them, and left out what the session changed elsewhere. It now lists what that session changed, latest first and 40 at most.
+- **Changes Tab**: it said "No uncommitted changes yet" below a list of new files. New files now open to their contents, also before the first commit.
+
 ## [1.7.0] - 2026-12-28
 
 ### Added

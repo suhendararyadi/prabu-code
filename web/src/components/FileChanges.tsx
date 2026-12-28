@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { ChevronDown, ChevronRight, FileDiff, Undo2 } from "lucide-react";
-import { api, CanonicalEvent, FileChange, FilesChanged } from "../api/client";
+import { ChevronDown, ChevronRight, FileDiff, FolderOutput, Undo2 } from "lucide-react";
+import { api, CanonicalEvent, FileChange, FilesChanged, OutsideFolder } from "../api/client";
 import { DiffLines } from "./MarkdownBody";
 
 const MAX_NAMED = 6;
@@ -188,6 +188,65 @@ export const FileChanges: React.FC<{
           {unlisted > 0 && <p className="changes-more">and {files(unlisted)} more</p>}
         </div>
       )}
+    </div>
+  );
+};
+
+const shortPath = (path: string) =>
+  path
+    .replace(/^\/data\/(user\/0|data)\/[^/]+\/files\/usr\/home(?=\/|$)/, "~")
+    .replace(/^\/storage\/emulated\/0(?=\/|$)/, "/sdcard");
+
+/** Files that changed outside the project while the agent worked, which Undo leaves alone. */
+export const OutsideChanges: React.FC<{
+  folders: OutsideFolder[];
+  onOpenFolder: (path: string) => void;
+}> = ({ folders, onOpenFolder }) => {
+  const [open, setOpen] = useState(false);
+  const count = folders.reduce((sum, folder) => sum + folder.file_count, 0);
+
+  return (
+    <div className="changes-card">
+      <div className="changes-head">
+        <button
+          type="button"
+          className="changes-toggle"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+        >
+          <FolderOutput size={15} />
+          <span>{files(count)} changed outside this project. Undo does not cover them.</span>
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>
+      </div>
+      {folders.map((folder) => (
+        <div key={folder.path} className="changes-folder">
+          <div className="changes-folder-head">
+            <span className="changes-path">{shortPath(folder.path)}</span>
+            {folder.is_repo && (
+              <button
+                type="button"
+                className="btn-sm btn-secondary"
+                onClick={() => onOpenFolder(folder.path)}
+              >
+                Open as project
+              </button>
+            )}
+          </div>
+          {open && (
+            <ul>
+              {folder.files.map((file) => (
+                <li key={file} className="changes-path">
+                  {file}
+                </li>
+              ))}
+              {folder.file_count > folder.files.length && (
+                <li>and {files(folder.file_count - folder.files.length)} more</li>
+              )}
+            </ul>
+          )}
+        </div>
+      ))}
     </div>
   );
 };

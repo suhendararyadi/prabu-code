@@ -4,6 +4,7 @@ use crate::engine_options;
 use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
+use crate::outside;
 use crate::state::{terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS};
 use crate::undo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -23,7 +24,7 @@ use prabu_pty::PtyBroadcast;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
@@ -340,6 +341,15 @@ async fn create_project(
     if !root.exists() {
         if let Err(e) = std::fs::create_dir_all(&root) {
             return err_resp(StatusCode::BAD_REQUEST, format!("cannot create dir: {e}"));
+        }
+    }
+    let folder = outside::identity(&root);
+    let is_open = |p: &Project| outside::identity(Path::new(&p.root_path)) == folder;
+    let projects = state.db.list_projects().await.unwrap_or_default();
+    if let Some(project) = projects.into_iter().find(is_open) {
+        let worktrees = state.db.list_worktrees(Some(project.id.clone())).await.unwrap_or_default();
+        if let Some(worktree) = worktrees.into_iter().find(|w| w.is_main) {
+            return Json(json!({ "project": project, "worktree": worktree })).into_response();
         }
     }
     let mut is_git = git::is_git_repo(&root);

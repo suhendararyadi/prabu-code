@@ -955,6 +955,13 @@ export const App: React.FC = () => {
     }
   };
 
+  const showProject = (project: Project, worktree: Worktree) => {
+    setProjects((prev) => [project, ...prev.filter((p) => p.id !== project.id)]);
+    setActiveProjectId(project.id);
+    setWorktrees([worktree]);
+    notify(`Opened project "${project.name}"`);
+  };
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     setNewProjErr("");
@@ -964,16 +971,23 @@ export const App: React.FC = () => {
         newProjPath.trim(),
         newProjInitGit
       );
-      setProjects((prev) => [project, ...prev]);
-      setActiveProjectId(project.id);
-      setWorktrees([worktree]);
+      showProject(project, worktree);
       setShowNewProject(false);
       setNewProjName("");
       setNewProjPath("");
       setPathEditedManually(false);
-      notify(`Opened project "${project.name}"`);
     } catch (e: unknown) {
       setNewProjErr(e instanceof Error ? e.message : "Failed to create project");
+    }
+  };
+
+  /** Opens a folder as a project, or goes to the project that already has it. */
+  const handleOpenFolder = async (path: string) => {
+    try {
+      const { project, worktree } = await api.createProject("", path, false);
+      showProject(project, worktree);
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : "Could not open the folder");
     }
   };
 
@@ -1748,6 +1762,7 @@ export const App: React.FC = () => {
                   }}
                   onSelectProject={setActiveProjectId}
                   onNewProject={openNewProjectModal}
+                  onOpenFolder={(path) => void handleOpenFolder(path)}
                   onQuickStartPrompt={handleQuickStartPrompt}
                   onRegisterOverlayCloser={registerChatOverlayCloser}
                   onOpenInspector={() => setShowInspector(true)}

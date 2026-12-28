@@ -557,6 +557,23 @@ impl DbHandle {
         .await
     }
 
+    /// What the session changed, latest first, as far as it was recorded.
+    pub async fn list_changes(&self, session_id: String) -> Result<Vec<CanonicalEvent>> {
+        self.run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, seq, payload_json, created_at FROM events
+                 WHERE session_id = ?1
+                   AND json_extract(payload_json, '$.type') IN ('files_changed', 'changed_outside')
+                 ORDER BY seq DESC",
+            )?;
+            let rows = stmt
+                .query_map(params![session_id], event_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     /// The latest messages between the user and the agent, without tool activity.
     pub async fn list_messages(
         &self,

@@ -1,6 +1,6 @@
 //! Builds the context a handoff carries over from the source session's history.
 
-use prabu_core::{CanonicalEvent, CanonicalEventKind, Session};
+use prabu_core::{git, CanonicalEvent, CanonicalEventKind, Session};
 use serde_json::Value;
 use std::path::Path;
 use std::time::SystemTime;
@@ -142,13 +142,7 @@ pub fn context_packet(source: &Session, digest: &str, files: &[String]) -> Strin
          older events) before asking the user.\n\n{digest}\n\n",
         source.title, source.id
     );
-    if !files.is_empty() {
-        out.push_str("## Touched Files\n");
-        for file in files {
-            out.push_str(&format!("- `{file}`\n"));
-        }
-        out.push('\n');
-    }
+    out.push_str(&prabu_agents::touched_files_section(files));
     out.push_str("## Message\n");
     out
 }
@@ -188,9 +182,29 @@ pub fn written_files(events: &[CanonicalEvent], worktree: &str) -> Vec<String> {
     files
 }
 
-/// Files changed since `since`, newest first. Used where there is no Git status to ask,
-/// because agents also change files through shell commands.
-pub fn files_modified_since(root: &Path, since: SystemTime, limit: usize) -> Vec<String> {
+/// The files in a session's own record of its changes, in the order of `changes`.
+pub fn recorded_files(changes: &[CanonicalEvent]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for event in changes {
+        match &event.payload {
+            CanonicalEventKind::FilesChanged { files, restored: false, .. } => {
+                paths.extend(files.iter().map(|file| file.path.clone()));
+            }
+            CanonicalEventKind::ChangedOutside { folders } => {
+                for folder in folders {
+                    let full = |file| format!("{}/{file}", folder.path.trim_end_matches('/'));
+                    paths.extend(folder.files.iter().map(full));
+                }
+            }
+            _ => {}
+        }
+    }
+    paths
+}
+
+/// Files changed since `since`, newest first. Agents also change files through shell commands,
+/// which do not say so.
+pub fn files_modified_since(root: &Path, since: SystemTime) -> Vec<String> {
     const SKIPPED_DIRS: [&str; 8] = [
         "node_modules",
         "vendor",
@@ -201,9 +215,16 @@ pub fn files_modified_since(root: &Path, since: SystemTime, limit: usize) -> Vec
         "venv",
         "__pycache__",
     ];
-    let mut entries_left = 20_000;
-    let mut dirs = vec![root.to_path_buf()];
     let mut found: Vec<(SystemTime, String)> = Vec::new();
+    let tracked = git::is_git_repo(root).then(|| git::list_files(root).ok()).flatten();
+    for path in tracked.iter().flatten() {
+        let modified = std::fs::symlink_metadata(root.join(path)).and_then(|m| m.modified());
+        if let Some(modified) = modified.ok().filter(|modified| *modified >= since) {
+            found.push((modified, path.clone()));
+        }
+    }
+    let mut entries_left = 20_000;
+    let mut dirs = if tracked.is_some() { Vec::new() } else { vec![root.to_path_buf()] };
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             if entries_left == 0 {
@@ -227,7 +248,7 @@ pub fn files_modified_since(root: &Path, since: SystemTime, limit: usize) -> Vec
         }
     }
     found.sort_by(|a, b| b.cmp(a));
-    found.into_iter().take(limit).map(|(_, path)| path).collect()
+    found.into_iter().map(|(_, path)| path).collect()
 }
 
 #[cfg(test)]
@@ -335,8 +356,10 @@ mod tests {
         };
         set_age("old.go", 3600);
         set_age("new.go", 30);
-        assert_eq!(files_modified_since(root, started, 10), ["src/app.go", "new.go"]);
-        assert_eq!(files_modified_since(root, started, 1), ["src/app.go"]);
+        assert_eq!(files_modified_since(root, started), ["src/app.go", "new.go"]);
+        std::fs::write(root.join(".gitignore"), "node_modules\n.*\n*.log\n").unwrap();
+        git::init_repo(root).unwrap();
+        assert_eq!(files_modified_since(root, started), ["src/app.go", "new.go"]);
     }
 
     #[test]

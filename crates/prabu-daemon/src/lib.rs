@@ -6,6 +6,7 @@ pub mod github;
 pub mod handoff;
 pub mod orchestrator;
 pub mod ota;
+pub mod outside;
 pub mod preview;
 pub mod state;
 pub mod undo;
