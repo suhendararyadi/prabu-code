@@ -398,8 +398,8 @@ wait
             .current_dir(&folder)
             .output()
             .unwrap();
-        let server = until(find("program")).await;
-        assert_eq!(server.name, "sleep 63");
+        // For a moment it is still `setsid`, which becomes the server.
+        let server = until(|| async { find("program")().await.filter(|p| p.name == "sleep 63") }).await;
         let request = http.get(format!("{url}/api/running")).bearer_auth(&agent_token);
         assert_eq!(request.send().await.unwrap().status().as_u16(), 200);
         assert_eq!(call(server.pid.to_string(), server.started, &agent_token).await, 200);
