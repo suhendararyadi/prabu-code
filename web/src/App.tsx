@@ -786,6 +786,9 @@ export const App: React.FC = () => {
                   };
                 });
               }
+              if (msg.event.payload.type === "files_changed") {
+                setDiffRefreshTick((t) => t + 1);
+              }
               if (msg.event.session_id === activeSessionIdRef.current) {
                 if (msg.event.seq > lastEventSeqRef.current) {
                   lastEventSeqRef.current = msg.event.seq;

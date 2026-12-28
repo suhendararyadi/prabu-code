@@ -8,6 +8,7 @@ pub mod orchestrator;
 pub mod ota;
 pub mod preview;
 pub mod state;
+pub mod undo;
 
 pub use api::build_router;
 pub use auth::AuthState;
@@ -2178,7 +2179,8 @@ for line in sys.stdin:
             Some("kl-int-77")
         );
 
-        // Attach TUI on both sessions
+        // Attach TUI on both sessions, once chat has let go of them
+        eventually("turns to finish", || state.active_turn_count() == 0).await;
         let zc_tui = http
             .post(format!("{daemon_url}/api/sessions/{zc_id}/attach-tui"))
             .bearer_auth(&tok)

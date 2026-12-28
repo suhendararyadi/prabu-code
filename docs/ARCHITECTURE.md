@@ -43,6 +43,7 @@ ContextBoard                             prabu-ctl (MCP 9 tools)
 - **ZCode (`zcode_cli.rs`)**: Runs `@zcode/cli` (built natively via Node.js 24 LTS + `pnpm` from `zai-org/ZCode`) via `zcode --output-format stream-json --cwd <wt> [--resume <sid>] --prompt <text>`.
 - **Direct LLM (`direct_llm.rs`)**: Built-in tool-calling loop supporting Anthropic, Gemini, OpenAI, OpenRouter, Ollama, and offline `mock` testing.
 - **MCP Server (`prabu-mcp` / `prabu-ctl`)**: Registers 9 orchestration tools (`prabu_session_list`, `prabu_session_read`, `prabu_spawn_worker`, `prabu_handoff`, `prabu_send_message`, `prabu_wait`, `prabu_board_read`, `prabu_board_write`, `prabu_git_diff`).
+- **Undo (`prabu-daemon/src/undo.rs`, `prabu-core/src/checkpoint.rs`)**: Every chat turn is enclosed by two snapshots of the project folder, kept as Git trees in `data/checkpoints/<worktree id>`. That repository is separate from the project's own, whose index, branches and history are never touched. Differences become a `files_changed` event. Going back takes a snapshot first, is refused while an agent works in the folder, and is not available to agents.
 - **Context Board**: Project-scoped Markdown files under `.prabu/context/{PLAN,DECISIONS,BOARD}.md`, guarded against path traversal.
 
 ### 3. Hybrid 2-Tier OTA System

@@ -44,6 +44,7 @@ import { Activity } from "./Activity";
 import { ChatEntry, chatEntries, joinMessage, splitMessage, summarizeActivity } from "./chatEntries";
 import { AssistantMessage, UserMessage } from "./ChatMessage";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { FileChanges } from "./FileChanges";
 import { MarkdownBody } from "./MarkdownBody";
 import { Popover } from "./Popover";
 
@@ -617,6 +618,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const toolRunning =
     !!isWorking && lastEntry?.kind === "activity" && summarizeActivity(lastEntry.steps, true).running;
   const lastUserMessageId = [...events].reverse().find((e) => e.payload.type === "user_message")?.id;
+  const latestChange = [...events].reverse().find((e) => e.payload.type === "files_changed");
   const canSend = (!!composerDraft.trim() || attachments.length > 0) && !startingQuick && !uploadingImage;
 
   const showHomeCanvas = !session || (groupedEntries.length === 0 && !isWorking);
@@ -752,6 +754,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         );
       }
+      case "files_changed":
+        return (
+          <FileChanges event={ev} change={p} latest={latestChange ?? ev} busy={!!isWorking} />
+        );
       default:
         return null;
     }

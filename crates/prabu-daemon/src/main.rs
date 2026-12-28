@@ -4,7 +4,7 @@ use prabu_box::{
 };
 use prabu_core::storage::back_up_daily;
 use prabu_core::{DbHandle, SessionStatus};
-use prabu_daemon::{claude_terminal, orchestrator};
+use prabu_daemon::{claude_terminal, orchestrator, undo};
 use prabu_daemon::state::KNOWN_SECRET_KEYS;
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
@@ -177,6 +177,7 @@ async fn main() -> Result<()> {
     });
 
     let db_path = data_dir.join("prabu.db");
+    let state_for_upkeep = state.clone();
     tokio::spawn(async move {
         // Opening the app comes first.
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -190,6 +191,7 @@ async fn main() -> Result<()> {
                 Ok(Err(e)) => tracing::error!("database backup failed: {e:#}"),
                 Err(e) => tracing::error!("database backup stopped: {e}"),
             }
+            undo::clean_up(&state_for_upkeep).await;
         }
     });
 

@@ -512,6 +512,15 @@ impl DbHandle {
         .await
     }
 
+    pub async fn get_event(&self, session_id: String, id: String) -> Result<Option<CanonicalEvent>> {
+        self.run(move |conn| {
+            let sql = "SELECT id, session_id, seq, payload_json, created_at FROM events
+                 WHERE id = ?1 AND session_id = ?2";
+            Ok(conn.query_row(sql, params![id, session_id], event_from_row).optional()?)
+        })
+        .await
+    }
+
     /// The `limit` events just before `before_seq`, oldest first.
     pub async fn list_events_before(
         &self,

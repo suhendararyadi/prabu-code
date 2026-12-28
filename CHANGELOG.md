@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Undo What an Agent Changed**: when a turn changed files, the chat lists them with the lines added and removed, and each opens to its diff. **Undo** puts them back to how they were before the turn, and earlier turns offer to go back to before them. You first see which files change, and going back can itself be undone. The agent is told on your next message, so it reads those files again. This needs Git (Settings, Tools) but no repository in the project, and it leaves the project's own Git history and staged changes alone.
+  - Ignored files, `node_modules` and similar folders, files over 10 MB and the project board are not included, nor is what an agent does in a terminal. Copies are kept inside the app for 30 days.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added

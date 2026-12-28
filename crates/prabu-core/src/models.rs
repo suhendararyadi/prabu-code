@@ -290,6 +290,27 @@ pub enum CanonicalEventKind {
         level: String, // "info" | "warn" | "error"
         text: String,
     },
+    /// Files that differ after a turn, or after the user undid one.
+    FilesChanged {
+        /// Checkpoint from before the change, to go back to.
+        before: String,
+        after: String,
+        /// The first files only, when there are very many.
+        files: Vec<FileChange>,
+        file_count: usize,
+        /// The user went back to an earlier checkpoint. No agent did this.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        restored: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub status: String, // "added" | "modified" | "deleted"
+    /// Lines added and removed. Both are 0 for binary files.
+    pub added: u32,
+    pub removed: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

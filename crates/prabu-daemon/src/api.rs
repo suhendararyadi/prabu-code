@@ -5,6 +5,7 @@ use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
 use crate::state::{terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS};
+use crate::undo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -142,6 +143,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sessions/:id/handoffs", get(list_handoffs))
         .route("/api/sessions/:id/turns", post(send_turn))
         .route("/api/sessions/:id/cancel", post(cancel_turn))
+        .route("/api/sessions/:id/undo/:event_id", get(undo_plan).post(undo_restore))
+        .route("/api/sessions/:id/undo/:event_id/diff", get(undo_diff))
         .route("/api/sessions/:id/spawn-worker", post(spawn_worker_handler))
         .route("/api/sessions/:id/handoff", post(handoff_handler))
         .route("/api/sessions/:id/message", post(agent_message_handler))
@@ -1524,6 +1527,57 @@ async fn cancel_turn(
     }
     let cancelled = state.cancel_session(&id);
     Json(json!({ "ok": true, "cancelled": cancelled })).into_response()
+}
+
+async fn undo_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath((id, event_id)): AxumPath<(String, String)>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match undo::plan(&state, &id, &event_id).await {
+        Ok(files) => Json(json!({ "files": files })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn undo_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath((id, event_id)): AxumPath<(String, String)>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match undo::restore(&state, &id, &event_id).await {
+        Ok(count) => Json(json!({ "ok": true, "file_count": count })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct UndoDiffQuery {
+    token: Option<String>,
+    path: String,
+}
+
+async fn undo_diff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<UndoDiffQuery>,
+    AxumPath((id, event_id)): AxumPath<(String, String)>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match undo::diff(&state, &id, &event_id, q.path).await {
+        Ok(diff) => Json(json!({ "diff": diff })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
 }
 
 async fn spawn_worker_handler(

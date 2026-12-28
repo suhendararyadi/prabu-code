@@ -18,7 +18,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         id: "git",
         name: "Git",
-        description: "Version control, with GitHub CLI and SSH. Needed for the Changes tab.",
+        description: "Version control, with GitHub CLI and SSH. Needed for the Changes tab and to undo what an agent changed.",
         packages: &["git", "gh", "openssh"],
         command: "git",
     },
