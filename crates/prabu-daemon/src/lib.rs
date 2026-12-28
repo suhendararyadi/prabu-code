@@ -474,6 +474,21 @@ mod tests {
         assert_eq!(state::terminal_secret_keys("bash -l").len(), all);
         assert_eq!(state::terminal_secret_keys("claude"), ["ANTHROPIC_API_KEY"]);
         assert_eq!(state::terminal_secret_keys("dsh --profile tui"), ["DEEPSEEK_API_KEY"]);
+
+        // What the settings screen says about each key.
+        state.secrets.write().await.insert("OPENAI_API_KEY".into(), "“kunci–rahasia”".into());
+        let status = state.secrets_status().await;
+        let deepseek = &status["DEEPSEEK_API_KEY"];
+        assert_eq!(deepseek["used_by"], json!(["deepseek_cli", "open_code_acp"]));
+        assert_eq!(
+            deepseek["also_sent_to"],
+            json!(["qwen_cli", "kilo_cli", "openclaw_cli", "hermes_cli"])
+        );
+        assert_eq!(status["OLLAMA_HOST"]["used_by"], json!(["direct_llm"]));
+        assert_eq!(status["OPENAI_API_KEY"]["hint"], "“kun...sia”");
+        for key in state::KNOWN_SECRET_KEYS {
+            assert!(!status[key]["used_by"].as_array().unwrap().is_empty(), "{key}");
+        }
     }
 
     #[tokio::test]

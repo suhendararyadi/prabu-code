@@ -266,7 +266,7 @@ impl Provider {
         let (name, ..) = self.setting_names();
         let key = secrets.get(name).map(|s| s.trim()).unwrap_or_default();
         if key.is_empty() && self != Self::Ollama {
-            return Err(anyhow!("{name} is not configured. Add it in Settings -> AI Providers."));
+            return Err(anyhow!("{name} is not configured. Add it in Settings -> API keys."));
         }
         let request = client.request(method, format!("{}{path}", self.base_url(secrets)));
         Ok(match self {

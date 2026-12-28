@@ -2606,17 +2606,26 @@ async fn update_secrets(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
+    let mut changed = false;
     let mut guard = state.secrets.write().await;
     for (k, v) in body {
-        if KNOWN_SECRET_KEYS.contains(&k.as_str()) {
-            if v.trim().is_empty() {
-                guard.remove(&k);
-            } else {
-                guard.insert(k, v.trim().to_string());
-            }
+        let value = v.trim();
+        if !KNOWN_SECRET_KEYS.contains(&k.as_str())
+            || guard.get(&k).map_or("", String::as_str) == value
+        {
+            continue;
         }
+        if value.is_empty() {
+            guard.remove(&k);
+        } else {
+            guard.insert(k, value.to_string());
+        }
+        changed = true;
     }
     drop(guard);
+    if changed {
+        engine_options::keys_changed(&state).await;
+    }
     Json(state.secrets_status().await).into_response()
 }
 

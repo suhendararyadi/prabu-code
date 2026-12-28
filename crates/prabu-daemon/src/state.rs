@@ -47,6 +47,51 @@ pub fn engine_secret_keys(kind: &AgentKind) -> &'static [&'static str] {
     }
 }
 
+/// Engines a saved setting reaches: those that use it as it is, and those that only receive it,
+/// because they need their own setup for it or may ignore it.
+pub fn engines_for_key(key: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut use_it = Vec::new();
+    let mut receive_it = Vec::new();
+    for kind in [
+        AgentKind::ClaudeBridge,
+        AgentKind::CodexCli,
+        AgentKind::AgyCli,
+        AgentKind::DeepSeekCli,
+        AgentKind::KimiCli,
+        AgentKind::QwenCli,
+        AgentKind::MiniMaxCli,
+        AgentKind::ZCodeCli,
+        AgentKind::KiloCli,
+        AgentKind::OpenCodeAcp,
+        AgentKind::DirectLlm,
+        AgentKind::OpenClawCli,
+        AgentKind::HermesCli,
+    ] {
+        let uses = match kind {
+            AgentKind::DirectLlm => matches!(
+                key,
+                "ANTHROPIC_API_KEY"
+                    | "GEMINI_API_KEY"
+                    | "OPENAI_API_KEY"
+                    | "OPENROUTER_API_KEY"
+                    | "OLLAMA_HOST"
+            ),
+            // Checked with OpenCode 2.6.7: these two add no models to its list.
+            AgentKind::OpenCodeAcp => !matches!(key, "OLLAMA_HOST" | "KILOCODE_API_KEY"),
+            AgentKind::KiloCli => key == "KILOCODE_API_KEY",
+            AgentKind::QwenCli => key == "DASHSCOPE_API_KEY",
+            AgentKind::OpenClawCli | AgentKind::HermesCli => false,
+            _ => engine_secret_keys(&kind).contains(&key),
+        };
+        if uses {
+            use_it.push(kind.as_str());
+        } else if engine_secret_keys(&kind).contains(&key) {
+            receive_it.push(kind.as_str());
+        }
+    }
+    (use_it, receive_it)
+}
+
 /// Keys for a terminal running `command`: an engine's own keys, or all for a plain shell.
 pub fn terminal_secret_keys(command: &str) -> &'static [&'static str] {
     let program = command.split_whitespace().next().unwrap_or_default();
@@ -298,18 +343,25 @@ impl AppState {
         for key in KNOWN_SECRET_KEYS {
             let val = guard.get(*key).map(String::as_str).unwrap_or("");
             let configured = !val.is_empty();
+            let chars: Vec<char> = val.chars().collect();
             let hint = if !configured {
                 String::new()
-            } else if val.len() <= 8 {
+            } else if *key == "OLLAMA_HOST" {
+                val.to_string()
+            } else if chars.len() <= 8 {
                 "****".to_string()
             } else {
-                format!("{}...{}", &val[..4], &val[val.len() - 4..])
+                let end = &chars[chars.len() - 4..];
+                format!("{}...{}", String::from_iter(&chars[..4]), String::from_iter(end))
             };
+            let (used_by, also_sent_to) = engines_for_key(key);
             map.insert(
                 (*key).to_string(),
                 json!({
                     "configured": configured,
-                    "hint": hint
+                    "hint": hint,
+                    "used_by": used_by,
+                    "also_sent_to": also_sent_to,
                 }),
             );
         }

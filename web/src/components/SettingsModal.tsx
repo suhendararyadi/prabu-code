@@ -1,13 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown,
-  ChevronRight,
   Cpu,
   Download,
+  KeyRound,
   Package,
   RefreshCw,
   SlidersHorizontal,
-  TerminalSquare,
   Trash2,
   X,
 } from "lucide-react";
@@ -16,12 +14,8 @@ import {
   api,
   BridgeConfig,
   DaemonInfo,
-  deleteHostSecret,
   InstalledPkg,
   installHostApk,
-  NativeAgyStatus,
-  NativeClaudeStatus,
-  NativeCodexStatus,
   NativeEngineStatus,
   OtaCheckResult,
   OtaProgressEvent,
@@ -29,15 +23,18 @@ import {
   PkgPreset,
   PkgRecord,
   reloadHostWebApp,
-  saveHostSecret,
   ThemePreference,
 } from "../api/client";
-import { FLAGSHIP_ENGINE_IDS } from "../api/engines";
+import { KeyStatuses } from "../api/keys";
+import { EngineJob, SettingsEngines } from "./SettingsEngines";
+import { SettingsKeys } from "./SettingsKeys";
 
-export type SettingsTab = "engines" | "packages" | "system";
+export type SettingsTab = "engines" | "keys" | "packages" | "system";
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
+  /** Opens this key in the API keys tab. */
+  initialKey?: string | null;
   themePref: ThemePreference;
   onChangeThemePref: (pref: ThemePreference) => void;
   pkgDoneTick: number;
@@ -45,11 +42,7 @@ interface SettingsModalProps {
   pkgLogs: string[];
   onClearPkgLogs: () => void;
   onBridgesChanged: (list: BridgeConfig[]) => void;
-  onStartNativeClaudeSession: () => Promise<void>;
-  onStartOpenCodeSession: () => Promise<void>;
-  onStartAgySession: () => Promise<void>;
-  onStartCodexSession: () => Promise<void>;
-  onStartEngineSession: (kind: AgentKind) => Promise<void>;
+  onStartEngineSession: (kind: AgentKind, provider?: string) => Promise<void>;
   onOpenEngineTerminal: (kind: AgentKind) => Promise<void>;
   otaStatus: OtaStatus | null;
   otaCheck: OtaCheckResult | null;
@@ -59,25 +52,9 @@ interface SettingsModalProps {
   onOtaNotify: (msg: string) => void;
 }
 
-const PRIMARY_SECRET_FIELDS = [
-  { key: "ANTHROPIC_API_KEY", label: "Anthropic", desc: "Claude API key" },
-  { key: "GEMINI_API_KEY", label: "Google Gemini", desc: "Gemini API key (Direct LLM & AGY)" },
-  { key: "OPENAI_API_KEY", label: "OpenAI", desc: "OpenAI API key" },
-  { key: "OPENROUTER_API_KEY", label: "OpenRouter", desc: "Multi-provider API key" },
-  { key: "OLLAMA_HOST", label: "Ollama", desc: "e.g. http://127.0.0.1:11434" },
-];
-
-const EXTRA_SECRET_FIELDS = [
-  { key: "KILOCODE_API_KEY", label: "Kilo Code", desc: "Kilo Code API key" },
-  { key: "DASHSCOPE_API_KEY", label: "DashScope (Qwen)", desc: "Qwen Code / Alibaba Model Studio key" },
-  { key: "MOONSHOT_API_KEY", label: "Moonshot (Kimi)", desc: "Kimi Code / Moonshot Open Platform key" },
-  { key: "MINIMAX_API_KEY", label: "MiniMax", desc: "MiniMax Code API key" },
-  { key: "DEEPSEEK_API_KEY", label: "DeepSeek", desc: "DeepSeek API key (dsh)" },
-  { key: "ZHIPU_API_KEY", label: "Zhipu AI (ZCode)", desc: "GLM / ZCode API key" },
-];
-
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = "engines",
+  initialKey = null,
   themePref,
   onChangeThemePref,
   pkgDoneTick,
@@ -85,10 +62,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   pkgLogs,
   onClearPkgLogs,
   onBridgesChanged,
-  onStartNativeClaudeSession,
-  onStartOpenCodeSession,
-  onStartAgySession,
-  onStartCodexSession,
   onStartEngineSession,
   onOpenEngineTerminal,
   otaStatus,
@@ -100,20 +73,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [info, setInfo] = useState<DaemonInfo | null>(null);
-  const [claudeStatus, setClaudeStatus] = useState<NativeClaudeStatus | null>(null);
-  const [agyStatus, setAgyStatus] = useState<NativeAgyStatus | null>(null);
-  const [codexStatus, setCodexStatus] = useState<NativeCodexStatus | null>(null);
   const [enginesList, setEnginesList] = useState<NativeEngineStatus[]>([]);
-  const [engineFilter, setEngineFilter] = useState<"all" | "installed" | "not_installed">("all");
-  const [showMoreKeys, setShowMoreKeys] = useState(false);
+  const [keys, setKeys] = useState<KeyStatuses>({});
+  const [openEngine, setOpenEngine] = useState<string | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>(initialKey);
+  const [engineJob, setEngineJob] = useState<EngineJob | null>(null);
+  /** Claude Code, while the packages it needs are being installed first. */
+  const claudeNext = useRef<NativeEngineStatus | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const [secretsStatus, setSecretsStatus] = useState<
-    Record<string, { configured: boolean; hint: string }>
-  >({});
-  const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
-  const [secretMsg, setSecretMsg] = useState("");
-  const [secretErr, setSecretErr] = useState("");
 
   const [presets, setPresets] = useState<PkgPreset[]>([]);
   const [installed, setInstalled] = useState<InstalledPkg[]>([]);
@@ -259,19 +226,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const loadAll = async () => {
     try {
-      const [i, sec, cat, br, set, cn, ag, cx, engs] = await Promise.all([
+      const [i, sec, cat, br, set, engs] = await Promise.all([
         api.getInfo(),
         api.getSecrets(),
         api.pkgCatalog(),
         api.listBridges(),
         api.getSettings(),
-        api.getNativeClaudeStatus(),
-        api.getNativeAgyStatus(),
-        api.getNativeCodexStatus(),
         api.getEnginesStatus(),
       ]);
       setInfo(i);
-      setSecretsStatus(sec);
+      setKeys(sec);
       setPresets(cat.presets);
       setInstalled(cat.installed);
       setBridges(br);
@@ -279,110 +243,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (set.permission_profile) {
         setPermissionProfile(set.permission_profile);
       }
-      setClaudeStatus(cn);
-      setAgyStatus(ag);
-      setCodexStatus(cx);
       setEnginesList(engs);
+      return i;
     } catch {
-      // ignore transient refresh failure
+      return null; // ignore transient refresh failure
     }
   };
 
-  const refreshEngineStatuses = async () => {
+  const runEngineJob = async (engineId: string, text: string, start: () => Promise<unknown>) => {
+    onClearPkgLogs();
+    setEngineJob({ engineId, text, running: true });
     try {
-      const [i, cn, ag, cx, engs] = await Promise.all([
-        api.getInfo(),
-        api.getNativeClaudeStatus(),
-        api.getNativeAgyStatus(),
-        api.getNativeCodexStatus(),
-        api.getEnginesStatus(),
-      ]);
-      setInfo(i);
-      setClaudeStatus(cn);
-      setAgyStatus(ag);
-      setCodexStatus(cx);
-      setEnginesList(engs);
+      await start();
     } catch (e: unknown) {
-      setPkgMsg(e instanceof Error ? e.message : "Failed to refresh engine status");
+      const reason = e instanceof Error ? e.message : "Could not start the installation";
+      setEngineJob({ engineId, text: reason, running: false });
     }
+  };
+
+  const claudeReady = (i: DaemonInfo | null) =>
+    !!i?.claude_native?.glibc_installed && !!i.claude_native.bash_installed;
+
+  const handleInstallEngine = (engine: NativeEngineStatus) => {
+    setOpenEngine(engine.id);
+    if (engine.id === "claude" && !claudeReady(info)) {
+      claudeNext.current = engine;
+      void runEngineJob(engine.id, "Step 1 of 2: glibc and bash…", () =>
+        api.pkgInstall(["glibc", "bash"])
+      );
+      return;
+    }
+    const text = engine.installed ? "Updating…" : "Installing…";
+    void runEngineJob(engine.id, text, () => api.installEngine(engine.id));
   };
 
   useEffect(() => {
-    loadAll();
-  }, [pkgDoneTick]);
-
-  const handleInstallNativeClaude = async () => {
-    onClearPkgLogs();
-    setPkgMsg("Downloading official Claude Code binary…");
-    try {
-      await api.installNativeClaude();
-    } catch (e: unknown) {
-      setPkgMsg(e instanceof Error ? e.message : "Download failed");
-    }
-  };
-
-  const handleInstallNativeAgy = async () => {
-    onClearPkgLogs();
-    setPkgMsg("Downloading official AGY CLI binary…");
-    try {
-      await api.installNativeAgy();
-    } catch (e: unknown) {
-      setPkgMsg(e instanceof Error ? e.message : "Download failed");
-    }
-  };
-
-  const handleInstallNativeCodex = async () => {
-    onClearPkgLogs();
-    setPkgMsg("Downloading official Codex CLI binary…");
-    try {
-      await api.installNativeCodex();
-    } catch (e: unknown) {
-      setPkgMsg(e instanceof Error ? e.message : "Download failed");
-    }
-  };
-
-  const handleInstallEngine = async (eng: NativeEngineStatus) => {
-    onClearPkgLogs();
-    setPkgMsg(`Installing ${eng.name}…`);
-    try {
-      await api.installEngine(eng.id);
-    } catch (e: unknown) {
-      setPkgMsg(e instanceof Error ? e.message : `Failed installing ${eng.name}`);
-    }
-  };
-
-  const saveSecretKey = async (key: string) => {
-    const val = (secretDrafts[key] || "").trim();
-    if (!val) return;
-    setSecretErr("");
-    try {
-      const savedInAndroid = saveHostSecret(key, val);
-      const updated = await api.updateSecrets({ [key]: val });
-      setSecretsStatus(updated);
-      setSecretDrafts((d) => ({ ...d, [key]: "" }));
-      setSecretMsg(
-        savedInAndroid
-          ? `${key} saved to AndroidKeyStore.`
-          : `${key} updated in daemon memory.`
+    const lastLine = pkgLogs[pkgLogs.length - 1];
+    setPkgMsg("");
+    void loadAll().then((i) => {
+      const claude = claudeNext.current;
+      claudeNext.current = null;
+      if (claude && claudeReady(i)) {
+        void runEngineJob(claude.id, "Step 2 of 2: Claude Code…", () =>
+          api.installEngine(claude.id)
+        );
+        return;
+      }
+      setEngineJob((job) =>
+        job?.running ? { ...job, running: false, text: lastLine || "Done." } : job
       );
-      window.setTimeout(() => setSecretMsg(""), 3000);
-    } catch (e: unknown) {
-      setSecretErr(e instanceof Error ? e.message : `Failed saving ${key}`);
-    }
-  };
-
-  const clearSecretKey = async (key: string) => {
-    setSecretErr("");
-    try {
-      deleteHostSecret(key);
-      const updated = await api.updateSecrets({ [key]: "" });
-      setSecretsStatus(updated);
-      setSecretMsg(`${key} removed.`);
-      window.setTimeout(() => setSecretMsg(""), 2500);
-    } catch (e: unknown) {
-      setSecretErr(e instanceof Error ? e.message : `Failed clearing ${key}`);
-    }
-  };
+    });
+  }, [pkgDoneTick]);
 
   const handlePkgUpdate = async () => {
     setPkgMsg("Updating package index…");
@@ -487,6 +398,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const startChat = (kind: AgentKind, provider?: string) =>
+    void runSessionStarter(() => onStartEngineSession(kind, provider));
+
+  const showEngine = (id: string) => {
+    setOpenEngine(id);
+    setTab("engines");
+  };
+
+  const showKey = (key: string) => {
+    setOpenKey(key);
+    setTab("keys");
+  };
+
   return (
     <div className="modal-backdrop sheet-responsive" onClick={onClose}>
       <div className="modal modal-wide modal-settings" onClick={(e) => e.stopPropagation()}>
@@ -509,6 +433,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <SlidersHorizontal size={14} /> Engines
           </button>
+          <button className={tab === "keys" ? "active" : ""} onClick={() => setTab("keys")}>
+            <KeyRound size={14} /> API keys
+          </button>
           <button
             className={tab === "packages" ? "active" : ""}
             onClick={() => setTab("packages")}
@@ -524,392 +451,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-body settings-scroll">
-          {tab === "engines" && (() => {
-            const matchesFilter = (installedFlag: boolean) =>
-              engineFilter === "all" ||
-              (engineFilter === "installed" && installedFlag) ||
-              (engineFilter === "not_installed" && !installedFlag);
-            const totalEngines = enginesList.length || 12;
-            const installedCount = enginesList.length
-              ? enginesList.filter((e) => e.installed).length
-              : Number(!!claudeStatus?.claude_installed) +
-                Number(!!info?.opencode_available) +
-                Number(!!agyStatus?.installed) +
-                Number(!!codexStatus?.installed);
-            const extraEngines = enginesList.filter((e) => !FLAGSHIP_ENGINE_IDS.has(e.id));
-            const visibleExtraEngines = extraEngines.filter((e) => matchesFilter(e.installed));
-            const configuredExtraCount = EXTRA_SECRET_FIELDS.filter(
-              (f) => secretsStatus[f.key]?.configured
-            ).length;
+          {tab === "keys" && (
+            <SettingsKeys
+              keys={keys}
+              engines={enginesList}
+              openKey={openKey}
+              busy={busy}
+              onOpenKey={setOpenKey}
+              onKeysChange={setKeys}
+              onShowEngine={showEngine}
+              onStartChat={startChat}
+            />
+          )}
 
-            const renderSecretRow = (f: { key: string; label: string; desc: string }) => {
-              const st = secretsStatus[f.key];
-              return (
-                <div key={f.key} className="provider-row">
-                  <div className="provider-meta">
-                    <div className="provider-title-line">
-                      <span className="provider-name">{f.label}</span>
-                      <span className={`status-pill ${st?.configured ? "ok" : ""}`}>
-                        {st?.configured ? `Configured (${st.hint})` : "Not set"}
-                      </span>
-                    </div>
-                    <span className="provider-desc">{f.desc}</span>
-                  </div>
-                  <div className="secret-input-row">
-                    <input
-                      type={f.key === "OLLAMA_HOST" ? "text" : "password"}
-                      placeholder={`Paste ${f.key}…`}
-                      value={secretDrafts[f.key] || ""}
-                      onChange={(e) =>
-                        setSecretDrafts((d) => ({ ...d, [f.key]: e.target.value }))
-                      }
-                    />
-                    <button
-                      className="btn-sm btn-primary"
-                      onClick={() => saveSecretKey(f.key)}
-                      disabled={!secretDrafts[f.key]?.trim()}
-                    >
-                      Save
-                    </button>
-                    {st?.configured && (
-                      <button
-                        className="icon-btn"
-                        onClick={() => clearSecretKey(f.key)}
-                        title={`Remove ${f.key}`}
-                        aria-label={`Remove ${f.key}`}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            };
-
-            return (
+          {tab === "engines" && (
             <div className="settings-stack">
-              <div className="section-split-head">
-                <span>Native CLI Engines ({totalEngines})</span>
-                <button
-                  className="text-btn"
-                  type="button"
-                  onClick={refreshEngineStatuses}
-                  aria-label="Refresh engine statuses"
-                >
-                  <RefreshCw size={13} /> Refresh
-                </button>
-              </div>
-
-              <div className="engine-filter-row" role="tablist" aria-label="Filter engines">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={engineFilter === "all"}
-                  className={`engine-filter-pill ${engineFilter === "all" ? "active" : ""}`}
-                  onClick={() => setEngineFilter("all")}
-                >
-                  All ({totalEngines})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={engineFilter === "installed"}
-                  className={`engine-filter-pill ${engineFilter === "installed" ? "active" : ""}`}
-                  onClick={() => setEngineFilter("installed")}
-                >
-                  Installed ({installedCount})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={engineFilter === "not_installed"}
-                  className={`engine-filter-pill ${engineFilter === "not_installed" ? "active" : ""}`}
-                  onClick={() => setEngineFilter("not_installed")}
-                >
-                  Not installed ({Math.max(0, totalEngines - installedCount)})
-                </button>
-              </div>
-
-              {pkgMsg && <div className="inspector-banner">{pkgMsg}</div>}
-
-              {/* 1. Claude Code */}
-              {matchesFilter(!!claudeStatus?.claude_installed) && (
-              <div className="engine-card">
-                <div className="engine-card-head">
-                  <div>
-                    <div className="engine-card-title">Claude Code</div>
-                    <div className="engine-card-sub">
-                      Official Linux ARM64 binary executed via native <code>glibc</code>.
-                    </div>
-                  </div>
-                  <span className={`status-pill ${claudeStatus?.claude_installed ? "ok" : ""}`}>
-                    {claudeStatus?.claude_installed
-                      ? `v${claudeStatus.claude_version || "ready"}`
-                      : "Not installed"}
-                  </span>
-                </div>
-                <div className="status-pill-row">
-                  <span
-                    className={`status-pill ${
-                      claudeStatus?.glibc_installed && claudeStatus?.bash_installed ? "ok" : ""
-                    }`}
-                  >
-                    glibc + bash:{" "}
-                    {claudeStatus?.glibc_installed && claudeStatus?.bash_installed
-                      ? "Ready"
-                      : claudeStatus?.glibc_installed
-                      ? "glibc only"
-                      : "Missing"}
-                  </span>
-                  <span className={`status-pill ${claudeStatus?.dns_configured ? "ok" : ""}`}>
-                    DNS: {claudeStatus?.dns_configured ? "Ready" : "Missing"}
-                  </span>
-                </div>
-                {claudeStatus?.claude_sha256 && (
-                  <div className="sha-row mono">
-                    SHA-256: {claudeStatus.claude_sha256.slice(0, 24)}…
-                  </div>
-                )}
-                <div className="engine-actions">
-                  <button
-                    type="button"
-                    className={`btn-sm ${
-                      claudeStatus?.glibc_installed && claudeStatus?.bash_installed
-                        ? "btn-secondary"
-                        : "btn-primary"
-                    }`}
-                    onClick={() => handlePkgInstall(["glibc", "bash"])}
-                  >
-                    <Download size={12} /> Install glibc + bash
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-sm ${
-                      claudeStatus?.glibc_installed && !claudeStatus?.claude_installed
-                        ? "btn-primary"
-                        : "btn-secondary"
-                    }`}
-                    onClick={handleInstallNativeClaude}
-                  >
-                    <Download size={12} /> {claudeStatus?.claude_installed ? "Update" : "Install"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm btn-secondary"
-                    disabled={busy || !claudeStatus?.claude_installed}
-                    onClick={() => runSessionStarter(onStartNativeClaudeSession)}
-                  >
-                    <TerminalSquare size={12} /> New Session
-                  </button>
-                </div>
-                <div className="engine-note">
-                  Run <code>claude</code> in Term to sign in. OAuth credentials in <code>~/.claude/</code> take precedence over API keys.
-                </div>
-              </div>
-              )}
-
-              {/* 2. OpenCode */}
-              {matchesFilter(!!info?.opencode_available) && (
-              <div className="engine-card">
-                <div className="engine-card-head">
-                  <div>
-                    <div className="engine-card-title">OpenCode</div>
-                    <div className="engine-card-sub">
-                      Native Bionic ARM64 ACP v1 and TUI binary.
-                    </div>
-                  </div>
-                  <span className={`status-pill ${info?.opencode_available ? "ok" : ""}`}>
-                    {info?.opencode_available ? "Installed" : "Not installed"}
-                  </span>
-                </div>
-                <div className="engine-actions">
-                  <button
-                    type="button"
-                    className={`btn-sm ${info?.opencode_available ? "btn-secondary" : "btn-primary"}`}
-                    onClick={() => handlePkgInstall(["opencode"])}
-                  >
-                    <Download size={12} /> {info?.opencode_available ? "Update" : "Install"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm btn-secondary"
-                    disabled={busy || !info?.opencode_available}
-                    onClick={() => runSessionStarter(onStartOpenCodeSession)}
-                  >
-                    <TerminalSquare size={12} /> New Session
-                  </button>
-                </div>
-                <div className="engine-note">
-                  Runs OpenCode ACP v1 and TUI with free promo models or API keys below.
-                </div>
-              </div>
-              )}
-
-              {/* 3. AGY CLI */}
-              {matchesFilter(!!agyStatus?.installed) && (
-              <div className="engine-card">
-                <div className="engine-card-head">
-                  <div>
-                    <div className="engine-card-title">AGY CLI</div>
-                    <div className="engine-card-sub">
-                      Official Google Antigravity CLI (<code>{agyStatus?.platform || "android_arm64"}</code>) via ACP v1 and TUI.
-                    </div>
-                  </div>
-                  <span className={`status-pill ${agyStatus?.installed ? "ok" : ""}`}>
-                    {agyStatus?.installed ? `v${agyStatus.version || "ready"}` : "Not installed"}
-                  </span>
-                </div>
-                {agyStatus?.sha512 && (
-                  <div className="sha-row mono">
-                    SHA-512: {agyStatus.sha512.slice(0, 24)}…
-                  </div>
-                )}
-                <div className="engine-actions">
-                  <button
-                    type="button"
-                    className={`btn-sm ${agyStatus?.installed ? "btn-secondary" : "btn-primary"}`}
-                    onClick={handleInstallNativeAgy}
-                  >
-                    <Download size={12} /> {agyStatus?.installed ? "Update AGY CLI" : "Install AGY CLI"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm btn-secondary"
-                    disabled={busy || !agyStatus?.installed}
-                    onClick={() => runSessionStarter(onStartAgySession)}
-                  >
-                    <TerminalSquare size={12} /> New Session
-                  </button>
-                </div>
-                <div className="engine-note">
-                  Run <code>agy login</code> in Term, or configure <code>GEMINI_API_KEY</code> below.
-                </div>
-              </div>
-              )}
-
-              {/* 4. Codex CLI */}
-              {matchesFilter(!!codexStatus?.installed) && (
-              <div className="engine-card">
-                <div className="engine-card-head">
-                  <div>
-                    <div className="engine-card-title">Codex CLI</div>
-                    <div className="engine-card-sub">
-                      Official OpenAI Codex static binary (<code>{codexStatus?.platform || "aarch64-unknown-linux-musl"}</code>).
-                    </div>
-                  </div>
-                  <span className={`status-pill ${codexStatus?.installed ? "ok" : ""}`}>
-                    {codexStatus?.installed ? `v${codexStatus.version || "ready"}` : "Not installed"}
-                  </span>
-                </div>
-                {codexStatus?.sha256 && (
-                  <div className="sha-row mono">
-                    SHA-256: {codexStatus.sha256.slice(0, 24)}…
-                  </div>
-                )}
-                <div className="engine-actions">
-                  <button
-                    type="button"
-                    className={`btn-sm ${codexStatus?.installed ? "btn-secondary" : "btn-primary"}`}
-                    onClick={handleInstallNativeCodex}
-                  >
-                    <Download size={12} /> {codexStatus?.installed ? "Update Codex CLI" : "Install Codex CLI"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-sm btn-secondary"
-                    disabled={busy || !codexStatus?.installed}
-                    onClick={() => runSessionStarter(onStartCodexSession)}
-                  >
-                    <TerminalSquare size={12} /> New Session
-                  </button>
-                </div>
-                <div className="engine-note">
-                  Run <code>codex login</code> in Term, or configure <code>OPENAI_API_KEY</code> below.
-                </div>
-              </div>
-              )}
-
-              {/* 5-12. Additional Native CLI Engines */}
-              {visibleExtraEngines.map((eng) => (
-                <div key={eng.id} className="engine-card">
-                  <div className="engine-card-head">
-                    <div>
-                      <div className="engine-card-title">{eng.name}</div>
-                      <div className="engine-card-sub">{eng.tagline}</div>
-                    </div>
-                    <span className={`status-pill ${eng.installed ? "ok" : ""}`}>
-                      {eng.installed ? (eng.version ? `v${eng.version}` : "Installed") : "Not installed"}
-                    </span>
-                  </div>
-                  <div className="status-pill-row engine-card-meta-row">
-                    <span className="status-pill">{eng.protocol}</span>
-                    <span className={`status-pill ${eng.prereqs_ready ? "ok" : ""}`}>
-                      {eng.prereq_label}
-                    </span>
-                  </div>
-                  {eng.sha256 && (
-                    <div className="sha-row mono">
-                      SHA-256: {eng.sha256.slice(0, 24)}…
-                    </div>
-                  )}
-                  <div className="engine-actions">
-                    <button
-                      type="button"
-                      className={`btn-sm ${eng.installed ? "btn-secondary" : "btn-primary"}`}
-                      onClick={() => handleInstallEngine(eng)}
-                    >
-                      <Download size={12} /> {eng.installed ? "Update" : "Install"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-sm btn-secondary"
-                      disabled={busy || !eng.installed}
-                      onClick={() => runSessionStarter(() => onStartEngineSession(eng.agent_kind))}
-                    >
-                      <TerminalSquare size={12} /> New Session
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-sm btn-secondary"
-                      disabled={busy || !eng.installed}
-                      onClick={() => runSessionStarter(() => onOpenEngineTerminal(eng.agent_kind))}
-                    >
-                      Terminal
-                    </button>
-                  </div>
-                  <div className="engine-note">{eng.auth_hint}</div>
-                </div>
-              ))}
-
-              {pkgLogs.length > 0 && (
-                <pre className="pkg-log-box">{pkgLogs.join("\n")}</pre>
-              )}
-
-              <div className="section-split-head">
-                <span className="section-label">API Providers</span>
-              </div>
-              <p className="modal-desc">
-                API keys are stored encrypted with AndroidKeyStore (AES-256-GCM) and kept in memory by the local daemon.
-                Single-provider engines only receive their own key. OpenCode, Kilo, Qwen, OpenClaw, Hermes and your own terminals receive all of them.
-              </p>
-              {secretMsg && <div className="inspector-banner">{secretMsg}</div>}
-              {secretErr && <div className="error-banner">{secretErr}</div>}
-
-              <div className="settings-group">
-                {PRIMARY_SECRET_FIELDS.map(renderSecretRow)}
-                <button
-                  type="button"
-                  className="more-keys-toggle"
-                  onClick={() => setShowMoreKeys((v) => !v)}
-                >
-                  {showMoreKeys ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  <span>
-                    More engine API keys ({EXTRA_SECRET_FIELDS.length}
-                    {configuredExtraCount > 0 ? ` · ${configuredExtraCount} set` : ""})
-                  </span>
-                </button>
-                {showMoreKeys && EXTRA_SECRET_FIELDS.map(renderSecretRow)}
-              </div>
+              <SettingsEngines
+                engines={enginesList}
+                keys={keys}
+                openEngine={openEngine}
+                busy={busy}
+                job={engineJob}
+                logs={pkgLogs}
+                onOpenEngine={setOpenEngine}
+                onRefresh={() => void loadAll()}
+                onInstall={handleInstallEngine}
+                onStartChat={startChat}
+                onOpenTerminal={(kind) => void runSessionStarter(() => onOpenEngineTerminal(kind))}
+                onShowKey={showKey}
+              />
 
               <div className="section-split-head">
                 <span className="section-label">Remote SSH Hosts</span>
@@ -1025,7 +595,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </form>
               )}
             </div>
-          ); })()}
+          )}
 
           {tab === "packages" && (
             <div className="settings-stack">
@@ -1275,34 +845,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="health-item">
                     <span>Git</span>
                     <strong>{info.git_available ? "Available" : "Missing"}</strong>
-                  </div>
-                  <div className="health-item">
-                    <span>Claude Code</span>
-                    <strong>
-                      {claudeStatus?.claude_installed || info.claude_native?.claude_installed
-                        ? `v${claudeStatus?.claude_version || info.claude_native?.claude_version || "ready"}`
-                        : "Not installed"}
-                    </strong>
-                  </div>
-                  <div className="health-item">
-                    <span>OpenCode</span>
-                    <strong>{info.opencode_available ? "Installed" : "Not installed"}</strong>
-                  </div>
-                  <div className="health-item">
-                    <span>AGY CLI</span>
-                    <strong>
-                      {agyStatus?.installed || info.agy_native?.installed
-                        ? `v${agyStatus?.version || info.agy_native?.version || "ready"}`
-                        : "Not installed"}
-                    </strong>
-                  </div>
-                  <div className="health-item">
-                    <span>Codex CLI</span>
-                    <strong>
-                      {codexStatus?.installed || info.codex_native?.installed
-                        ? `v${codexStatus?.version || info.codex_native?.version || "ready"}`
-                        : "Not installed"}
-                    </strong>
                   </div>
                   <div className="health-item">
                     <span>prabu-ctl MCP</span>

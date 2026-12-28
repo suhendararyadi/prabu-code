@@ -13,7 +13,6 @@ import {
   SlidersHorizontal,
   SquarePen,
   Sun,
-  TerminalSquare,
   Trash2,
   X,
 } from "lucide-react";
@@ -26,7 +25,8 @@ import {
   SessionStatus,
   Worktree,
 } from "../api/client";
-import { engineSpecForKind, shortAgentName } from "../api/engines";
+import { shortAgentName } from "../api/engines";
+import { AgentMark } from "./AgentMark";
 import { chatRows, ChatFilter, shortTime } from "./chatList";
 import { MenuRow, Popover } from "./Popover";
 
@@ -60,16 +60,6 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
   done: "Done",
   error: "Error",
 };
-
-const AgentMark: React.FC<{ kind: AgentKind }> = ({ kind }) => (
-  <span className="agent-mark" title={shortAgentName(kind)} aria-label={shortAgentName(kind)}>
-    {kind === "pty_terminal" ? (
-      <TerminalSquare size={13} />
-    ) : (
-      engineSpecForKind(kind)?.mark ?? (kind === "direct_llm" ? "Api" : "Acp")
-    )}
-  </span>
-);
 
 export const Sidebar: React.FC<SidebarProps> = ({
   projects,

@@ -329,7 +329,7 @@ pub async fn run_zcode_cli_turn(
         }
         if looks_like_auth_error(&combined) {
             return Err(anyhow!(
-                "ZCode authentication required. Open Terminal and run 'zcode login', or add ZHIPU_API_KEY in Settings -> Engines.\n{}",
+                "ZCode authentication required. Open Terminal and run 'zcode login', or add ZHIPU_API_KEY in Settings -> API keys.\n{}",
                 combined.trim()
             ));
         }

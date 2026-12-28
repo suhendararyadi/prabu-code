@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **API Keys Tab**: Settings shows for every key which engines can use it, whether they are installed, and starts a chat with one of them. Engines that only receive a key are named separately. An error about a missing key opens that key.
+
+### Changed
+- **Engines in One List**: installed engines come first, each on one line that opens for its keys, updates and terminal. Install progress is shown at the engine itself, and Claude Code installs glibc and bash on its own first.
+
+### Fixed
+- **New Keys in Open Chats**: OpenCode and other ACP engines kept the old key until the app was restarted. They now use a saved key from the next message and continue the same conversation.
+- **Models of a New Key**: the model list for new chats did not change after a key was saved or removed.
+- **Keys With Unusual Characters**: such a key could stop Settings and the start page from loading.
+
 ## [1.5.1] - 2026-12-28
 
 ### Security

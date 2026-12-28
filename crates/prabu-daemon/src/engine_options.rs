@@ -30,6 +30,7 @@ use crate::state::{
 };
 
 const CATALOG_MAX_AGE_SECS: i64 = 10 * 60;
+const SETTING_KEYS_CHANGED_AT: &str = "keys_changed_at";
 
 const CLAUDE_MODES: &[(&str, &str, &str)] = &[
     ("default", "Careful", "Refuses edits and commands that need permission"),
@@ -195,6 +196,13 @@ async fn stored_catalog(state: &AppState, key: &str) -> Option<Catalog> {
     serde_json::from_str(&setting(state, format!("engine_catalog:{key}")).await?).ok()
 }
 
+/// A saved or removed API key can change the models an engine offers. Lists from before are
+/// then only a fallback.
+pub async fn keys_changed(state: &AppState) {
+    let now = Utc::now().timestamp().to_string();
+    let _ = state.db.set_setting(SETTING_KEYS_CHANGED_AT.into(), now).await;
+}
+
 /// What the engine offers, before anything is chosen.
 async fn catalog(
     state: &AppState,
@@ -205,7 +213,12 @@ async fn catalog(
 ) -> EngineOptions {
     let key = engine_key(kind, provider);
     let stored = stored_catalog(state, &key).await;
-    if let Some(catalog) = stored.as_ref().filter(|_| !refresh) {
+    let keys_changed_at = setting(state, SETTING_KEYS_CHANGED_AT.into())
+        .await
+        .and_then(|at| at.parse().ok())
+        .unwrap_or(0);
+    let current = |c: &&Catalog| !refresh && c.fetched_at > keys_changed_at;
+    if let Some(catalog) = stored.as_ref().filter(current) {
         // ACP agents report their list again in every session.
         let age = Utc::now().timestamp() - catalog.fetched_at;
         if kind.is_acp() || (0..CATALOG_MAX_AGE_SECS).contains(&age) {
@@ -655,7 +668,8 @@ def option(id, category, values):
             "options": [{"value": v, "name": v} for v in values]}
 def options():
     levels = ["low"] if state["model"] == "c" else ["low", "high"]
-    return [option("model", "model", ["a", "b", "c"]), option("level", "thought_level", levels),
+    models = ["a", "b", "c"] + (["deepseek"] if os.environ.get("DEEPSEEK_API_KEY") else [])
+    return [option("model", "model", models), option("level", "thought_level", levels),
             option("mode", "mode", ["build", "plan"])]
 def send(message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
@@ -903,6 +917,23 @@ for line in sys.stdin:
         assert_eq!(values(&options["effort"]), ["", "low", "high"]);
         let (_, options) = app.send("/api/options?agent_kind=opencode_acp", None).await;
         assert_eq!(options["model"]["current"], "b");
+    }
+
+    #[tokio::test]
+    async fn a_saved_key_adds_its_models_to_new_and_open_chats() {
+        let app = App::start().await;
+        let chat = app.new_chat("opencode_acp", json!({})).await;
+        assert_eq!(app.ask(&chat, "hi").await, "used a/low/build");
+        let new_chats = "/api/options?agent_kind=opencode_acp";
+        assert_eq!(values(&app.send(new_chats, None).await.1["model"]), ["a", "b", "c"]);
+
+        let key = json!({ "DEEPSEEK_API_KEY": "sk-1" });
+        assert_eq!(app.send("/api/secrets", Some(key)).await.0, 200);
+        let with_key = ["a", "b", "c", "deepseek"];
+        assert_eq!(values(&app.send(new_chats, None).await.1["model"]), with_key);
+        assert_eq!(values(&app.options(&chat).await["model"]), with_key);
+        assert_eq!(app.choose(&chat, "model", "deepseek").await.0, 200);
+        assert_eq!(app.ask(&chat, "hi").await, "used deepseek/low/build");
     }
 
     #[tokio::test]
