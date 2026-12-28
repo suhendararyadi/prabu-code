@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Chat After a Terminal**: going back to the chat of OpenCode, AGY and other ACP engines started a second agent next to the open terminal. If you then wrote more in the terminal, that agent answered in chat without knowing it. Chat now starts the agent anew after a terminal, and showing the model list no longer starts one.
+- **Running Page**: the terminal of an agent is listed with the name of the agent instead of a piece of its start script.
+
 ## [1.9.0] - 2026-12-28
 
 ### Added

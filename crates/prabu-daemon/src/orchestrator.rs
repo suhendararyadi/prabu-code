@@ -170,6 +170,17 @@ pub async fn sync_terminal(state: &AppState, session_id: &str) {
     }
 }
 
+/// Closes the session's terminal before chat goes on, and returns whether one was open.
+async fn take_over_from_terminal(state: &AppState, session_id: &str) -> bool {
+    if state.runs.tuis(session_id).is_empty() {
+        return false;
+    }
+    let closed = state.close_agent_tuis(session_id) > 0;
+    // An agent process from before does not know what was said in the terminal since.
+    state.acp.close_session(session_id).await;
+    closed
+}
+
 pub async fn forget_terminal(state: &AppState, session_id: &str) {
     claude_terminal::forget(state, session_id).await;
     engine_terminal::forget(state, session_id).await;
@@ -290,7 +301,7 @@ pub async fn start_turn(
         .ok_or_else(|| anyhow!("project {} not found", session.project_id))?;
 
     // What was said in the terminal comes before this message.
-    let closed_terminal = state.close_agent_tuis(&session_id) > 0;
+    let closed_terminal = take_over_from_terminal(&state, &session_id).await;
     sync_terminal(&state, &session_id).await;
 
     if record_user_msg && !prompt.trim().is_empty() {
@@ -579,7 +590,7 @@ pub async fn start_turn(
         // Wait for the previous agent process to exit before resuming its conversation.
         let _run = state_done.runs.lock_for(&sid_done).lock_owned().await;
         engine_options::update_request(&state_done, &mut req).await;
-        if state_done.close_agent_tuis(&sid_done) > 0 || closed_terminal {
+        if take_over_from_terminal(&state_done, &sid_done).await || closed_terminal {
             let _ = ev_tx.send(AgentStreamEvent::Notice {
                 level: "info".into(),
                 text: "Closed the agent terminal because this chat is now driving the session."
