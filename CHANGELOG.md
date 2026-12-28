@@ -4,7 +4,7 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.4.0] - 2026-12-28
 
 ### Added
 - **New Model Picker**: one button shows the model and effort of the chat and opens a menu right above it, with the main models, effort, and all models with search. It works the same for every engine and before the first message, where you can also change the agent. Mode has its own button.
