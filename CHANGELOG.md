@@ -12,7 +12,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Send While an Agent Works**: a send button appears next to Stop as soon as you type.
 - **Messages From the Terminal** are marked in the chat. Messages copied from the terminal before this version have no mark.
 
+- **Search and Filter Chats**: find a chat by its title, agent or branch, or show only unread chats, working chats, or those of one agent.
+
 ### Changed
+- **New Look**: on wide screens the chat, the chat list and the changes panel are rounded panels on a grey background, in light and dark.
+- **Simpler Chat List**: each chat is one line with a mark for its agent and the time it was last used, and the last used chat is on top. Delete appears on the open chat.
 - **Calmer Activity**: everything an agent does between two messages is one line, such as "Read 2 files, ran 1 command", which opens to show each step.
 - **Roomier Composer**: larger text, with attachments and tools under +, model and mode next to it, and voice and send on the right.
 - **Clearer Pickers**: the default model is no longer listed twice, and an agent's "Default" mode is called "Default mode".

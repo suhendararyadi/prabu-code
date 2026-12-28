@@ -34,7 +34,7 @@ import {
   Project,
   Session,
 } from "../api/client";
-import { engineSpecForKind, isAcpAgentKind, NATIVE_ENGINE_SPECS } from "../api/engines";
+import { isAcpAgentKind, NATIVE_ENGINE_SPECS, shortAgentName } from "../api/engines";
 import { BottomSheet, SheetOptionRow } from "./BottomSheet";
 import { useEngineOptions } from "./engineOptions";
 import { ModelPicker, ModePicker } from "./ModelPicker";
@@ -118,13 +118,6 @@ interface ChatPaneProps {
   onLaunchAgyTui: () => void;
   onLaunchCodexTui: () => void;
   onCopyNotice?: (msg: string) => void;
-}
-
-function shortQuickName(kind: AgentKind): string {
-  const spec = engineSpecForKind(kind);
-  if (spec) return spec.shortLabel;
-  if (kind === "direct_llm") return "Direct";
-  return agentLabel(kind);
 }
 
 function needsClaudeLoginHint(text: string): boolean {
@@ -693,7 +686,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         onClick={() => onSelectQuickAgent(item.kind)}
                       >
                         <span className={`readiness-dot ${item.ready ? "ready" : ""}`} />
-                        <span>{shortQuickName(item.kind)}</span>
+                        <span>{shortAgentName(item.kind)}</span>
                       </button>
                     ))}
                     <button
@@ -1071,7 +1064,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               isWorking
                 ? "Send a message to interrupt…"
                 : !session
-                ? `Message ${shortQuickName(quickAgent)}… (@ file, / cmd)`
+                ? `Message ${shortAgentName(quickAgent)}… (@ file, / cmd)`
                 : "Reply… (@ file, / cmd)"
             }
             rows={1}
@@ -1161,7 +1154,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     <ModelPicker
                       options={engine.options}
                       loading={engine.loading}
-                      engineName={shortQuickName(session?.agent_kind ?? quickAgent)}
+                      engineName={shortAgentName(session?.agent_kind ?? quickAgent)}
                       engines={
                         session
                           ? undefined

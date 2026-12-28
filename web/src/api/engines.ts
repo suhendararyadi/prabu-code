@@ -5,6 +5,8 @@ export interface NativeEngineSpec {
   kind: AgentKind;
   label: string;
   shortLabel: string;
+  /** Two letters that stand for the engine in lists. */
+  mark: string;
   meta: string;
   provider: string;
   defaultCommand: string;
@@ -18,6 +20,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "claude_bridge",
     label: "Claude Code",
     shortLabel: "Claude",
+    mark: "Cl",
     meta: "Native glibc",
     provider: "claude-bridge",
     defaultCommand: "native_glibc",
@@ -29,6 +32,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "open_code_acp",
     label: "OpenCode",
     shortLabel: "OpenCode",
+    mark: "Oc",
     meta: "ACP v1 & TUI",
     provider: "opencode",
     defaultCommand: "opencode acp",
@@ -40,6 +44,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "agy_cli",
     label: "AGY CLI",
     shortLabel: "AGY",
+    mark: "Ag",
     meta: "Antigravity ACP",
     provider: "agy",
     defaultCommand: "agy acp",
@@ -51,6 +56,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "codex_cli",
     label: "Codex CLI",
     shortLabel: "Codex",
+    mark: "Cx",
     meta: "OpenAI static",
     provider: "codex",
     defaultCommand: "codex",
@@ -62,6 +68,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "kilo_cli",
     label: "Kilo Code",
     shortLabel: "Kilo",
+    mark: "Kl",
     meta: "Static musl · ACP",
     provider: "kilo",
     defaultCommand: "kilo acp",
@@ -73,6 +80,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "qwen_cli",
     label: "Qwen Code",
     shortLabel: "Qwen",
+    mark: "Qw",
     meta: "Node 24 · ACP",
     provider: "qwen",
     defaultCommand: "qwen --acp",
@@ -84,6 +92,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "kimi_cli",
     label: "Kimi Code",
     shortLabel: "Kimi",
+    mark: "Km",
     meta: "Node 24 · ACP",
     provider: "kimi",
     defaultCommand: "kimi acp",
@@ -95,6 +104,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "minimax_cli",
     label: "MiniMax Code",
     shortLabel: "MiniMax",
+    mark: "Mm",
     meta: "Node 24 · ACP",
     provider: "minimax",
     defaultCommand: "mcode acp",
@@ -106,6 +116,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "deepseek_cli",
     label: "DeepSeek Harness",
     shortLabel: "DeepSeek",
+    mark: "Ds",
     meta: "Node 24 · ACP",
     provider: "deepseek",
     defaultCommand: "dsh --profile acp",
@@ -117,6 +128,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "openclaw_cli",
     label: "OpenClaw",
     shortLabel: "OpenClaw",
+    mark: "Cw",
     meta: "Gateway · ACP",
     provider: "openclaw",
     defaultCommand: "openclaw acp",
@@ -128,6 +140,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "hermes_cli",
     label: "Hermes Agent",
     shortLabel: "Hermes",
+    mark: "He",
     meta: "Python + uv · ACP",
     provider: "hermes",
     defaultCommand: "hermes acp",
@@ -139,6 +152,7 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
     kind: "zcode_cli",
     label: "ZCode",
     shortLabel: "ZCode",
+    mark: "Zc",
     meta: "Node 24 · stream-json",
     provider: "zcode",
     defaultCommand: "zcode",
@@ -152,6 +166,13 @@ export const FLAGSHIP_ENGINE_IDS = new Set(["claude", "opencode", "agy", "codex"
 export function engineSpecForKind(kind: AgentKind | undefined | null): NativeEngineSpec | undefined {
   if (!kind) return undefined;
   return NATIVE_ENGINE_SPECS.find((e) => e.kind === kind);
+}
+
+export function shortAgentName(kind: AgentKind): string {
+  if (kind === "direct_llm") return "Direct API";
+  if (kind === "generic_acp") return "ACP";
+  if (kind === "pty_terminal") return "Terminal";
+  return engineSpecForKind(kind)?.shortLabel ?? kind;
 }
 
 export function isAcpAgentKind(kind: AgentKind | undefined | null): boolean {

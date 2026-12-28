@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, Loader2, RefreshCw, Search } from "lucide-react";
 import { AgentKind, EngineOptions, OptionChoice, OptionList } from "../api/client";
 import { chosenMainModel, currentChoice, mainModels, shortModelName } from "./engineOptions";
-import { Popover } from "./Popover";
+import { MenuRow, Popover } from "./Popover";
 
 export interface EngineItem {
   kind: AgentKind;
@@ -28,31 +28,6 @@ interface ModelPickerProps extends PickerProps {
   onRefresh: () => void;
 }
 
-const Row: React.FC<{
-  name: string;
-  description?: string;
-  selected?: boolean;
-  /** Opens another page that shows `value` now. */
-  value?: string;
-  opens?: boolean;
-  onClick: () => void;
-}> = ({ name, description, selected, value, opens, onClick }) => (
-  <button
-    type="button"
-    className={`menu-row ${selected ? "selected" : ""}`}
-    aria-current={selected || undefined}
-    onClick={onClick}
-  >
-    <span className="menu-row-text">
-      <span className="menu-row-name">{name}</span>
-      {description && <span className="menu-row-desc">{description}</span>}
-    </span>
-    {value && <span className="menu-row-value">{value}</span>}
-    {opens && <ChevronRight size={16} className="menu-row-icon" />}
-    {selected && <Check size={16} className="menu-row-icon" />}
-  </button>
-);
-
 function choiceRow(
   list: OptionList,
   choice: OptionChoice,
@@ -62,7 +37,7 @@ function choiceRow(
   const { name, label, description } = choice;
   const adds = label && label !== name && !description.includes(label);
   return (
-    <Row
+    <MenuRow
       key={choice.value || "default"}
       name={name}
       description={[adds && label, description].filter(Boolean).join(" · ")}
@@ -118,10 +93,10 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   const renderMain = () => (
     <>
       {engines && (
-        <Row name="Agent" value={engineName} opens onClick={() => setPage("engine")} />
+        <MenuRow name="Agent" value={engineName} opens onClick={() => setPage("engine")} />
       )}
       {options?.provider && (
-        <Row
+        <MenuRow
           name={options.provider.name}
           value={currentChoice(options.provider)?.name}
           opens
@@ -142,7 +117,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
       {effort && (
         <>
           <div className="menu-divider" />
-          <Row
+          <MenuRow
             name="Effort"
             value={currentChoice(effort)?.name}
             opens
@@ -151,7 +126,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
         </>
       )}
       {(options?.other ?? []).map((list) => (
-        <Row
+        <MenuRow
           key={list.id}
           name={list.name}
           value={currentChoice(list)?.name}
@@ -161,9 +136,9 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
       ))}
       <div className="menu-divider" />
       {model ? (
-        <Row name="More models" opens onClick={() => setPage("models")} />
+        <MenuRow name="More models" opens onClick={() => setPage("models")} />
       ) : (
-        <Row name="Try again" onClick={onRefresh} />
+        <MenuRow name="Try again" onClick={onRefresh} />
       )}
     </>
   );
@@ -206,7 +181,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
           </React.Fragment>
         ))}
         {allowCustomModel && custom && !list.choices.some((c) => c.value === custom) && (
-          <Row
+          <MenuRow
             name={`Use “${custom}”`}
             description="A model id that is not in the list"
             onClick={() => pickModel(custom)}
@@ -223,7 +198,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
         <>
           {heading("Agent")}
           {engines.items.map((item) => (
-            <Row
+            <MenuRow
               key={item.kind}
               name={item.label}
               description={item.desc}
