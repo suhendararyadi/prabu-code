@@ -1052,6 +1052,12 @@ code {
   }
 }
 
+.btn-danger {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  border: 1px solid var(--danger-border);
+}
+
 .btn-secondary {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -3387,7 +3393,6 @@ code {
 }
 
 .secret-input-row,
-.pkg-toolbar,
 .pkg-search {
   display: flex;
   gap: 8px;
@@ -3400,26 +3405,89 @@ code {
   min-width: 0;
 }
 
-.preset-grid {
+.tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 10px;
 }
 
-.preset-card {
+.tool-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 13px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
-.preset-name {
+.tool-head,
+.tool-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tool-name,
+.tool-section-head {
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.tool-meta,
+.tool-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.tool-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tool-card > .tool-actions,
+.tool-card > .tool-progress {
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.tool-progress {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tool-progress svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.tool-progress span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.package-text {
+  min-width: 0;
+}
+
+.repo-missing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
 }
 
 .preset-desc {

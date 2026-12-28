@@ -330,6 +330,32 @@ export interface InstalledPkg {
   installed_at: string;
 }
 
+export interface ToolStatus {
+  id: string;
+  name: string;
+  description: string;
+  packages: string[];
+  state: "missing" | "partial" | "outdated" | "installed";
+  version: string | null;
+  latest: string | null;
+  download_bytes: number;
+  disk_bytes: number;
+  problem: string | null;
+  installed: string[];
+  frees_bytes: number;
+  keep_reason: string | null;
+  own_copy: string | null;
+}
+
+export interface PkgCatalog {
+  presets: PkgPreset[];
+  installed: InstalledPkg[];
+  prefix_dir: string;
+  tools: ToolStatus[];
+  outdated: { package: string; from: string; to: string }[];
+  index_age_secs: number | null;
+}
+
 export interface PkgRecord {
   package: string;
   version: string;
@@ -517,6 +543,10 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ path, content }),
     }),
+  repoState: (worktreeId: string) =>
+    req<{ is_repo: boolean; git_installed: boolean }>(`/api/worktrees/${worktreeId}/repo`),
+  createRepo: (worktreeId: string) =>
+    req<{ ok: boolean }>(`/api/worktrees/${worktreeId}/repo`, { method: "POST" }),
   gitStatus: (worktreeId: string) => req<GitFileStatus[]>(`/api/worktrees/${worktreeId}/status`),
   gitDiff: (worktreeId: string, file?: string) =>
     req<{ diff: string }>(
@@ -760,12 +790,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  pkgCatalog: () =>
-    req<{ presets: PkgPreset[]; installed: InstalledPkg[]; prefix_dir: string }>("/api/pkg/catalog"),
+  pkgCatalog: () => req<PkgCatalog>("/api/pkg/catalog"),
   pkgSearch: (q: string) => req<PkgRecord[]>(`/api/pkg/search?q=${encodeURIComponent(q)}`),
   pkgUpdate: () => req<{ ok: boolean; packages_indexed: number }>("/api/pkg/update", { method: "POST" }),
-  pkgInstall: (packages: string[]) =>
+  pkgInstall: (packages: string[], reinstall = false) =>
     req<{ job_id: string }>("/api/pkg/install", {
+      method: "POST",
+      body: JSON.stringify({ packages, reinstall }),
+    }),
+  pkgUpgrade: () => req<{ job_id: string }>("/api/pkg/upgrade", { method: "POST" }),
+  pkgRemove: (packages: string[]) =>
+    req<{ job_id: string }>("/api/pkg/remove", {
       method: "POST",
       body: JSON.stringify({ packages }),
     }),

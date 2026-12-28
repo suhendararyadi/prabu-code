@@ -6,7 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Tools in One Tap**: Settings has a Tools page that installs Git (with GitHub CLI and SSH), Node.js, Bun, Go, Python, Rust and C/C++ build tools. Each one shows its version, the size of the download and the space it takes, and can be updated, reinstalled or removed. All other packages can still be searched below.
+- **Updates and Removal of Packages**: installed packages can be brought up to date one by one or all at once. Removing one also removes what was only installed for it, and is refused while something else needs it. Packages from earlier versions have to be reinstalled once before they can be removed. In a terminal: `pkg upgrade`, `pkg remove` and `pkg reinstall`.
+- **Git From the Changes Tab**: it says when Git is missing or the folder has no repository, and offers to install or create it. Before, it only said there were no changes.
+
+### Changed
+- **Lighter Installs**: packages are unpacked by way of a file instead of memory, so large ones such as Go fit on devices with less of it. Free space is checked first, downloads are retried, and an interrupted install continues with the files it already has. Installs keep running while the screen is off.
+- **Package List**: it is refreshed once a day, and when the server no longer has a listed file, instead of before every engine install.
+
 ### Fixed
+- **Scripts That Start With `/usr/bin/env`**: Android has no such file, so `npm run`, `./gradlew` and many other scripts failed with "bad interpreter" when an agent ran them. Terminals and agents now use a shell that finds it.
+- **Engines Based on Node.js**: npm is a package of its own now, so installing Qwen, Kimi and the like on a new device failed with "npm binary not found". It is installed along with Node.js.
+- **Packages Overwrote the App's Own Commands**: `pkg` and `xdg-open` stay Prabu Code's after installing Termux packages with the same names, and settings files you changed survive an update.
 - **Update Banner Came Late**: the app looked for updates at most once an hour, and only when you returned to it. It now looks every ten minutes while it is open. Closing the banner hides that update only, not the next one.
 
 ## [1.5.1] - 2026-12-28

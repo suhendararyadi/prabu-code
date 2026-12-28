@@ -969,6 +969,7 @@ dependencies = [
  "ar",
  "flate2",
  "hex",
+ "libc",
  "lzma-rs",
  "reqwest",
  "ruzstd",

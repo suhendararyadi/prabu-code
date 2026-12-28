@@ -139,7 +139,7 @@ pub async fn list_github_issues(
     let Some(gh) = resolve_gh_binary(prefix_dir) else {
         return json!({
             "available": false,
-            "reason": "gh CLI is not installed. Install GitHub CLI in Settings -> Packages (or terminal) and run 'gh auth login'.",
+            "reason": "gh CLI is not installed. Install GitHub CLI in Settings -> Tools (or terminal) and run 'gh auth login'.",
             "issues": []
         });
     };

@@ -55,6 +55,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HandoffModal } from "./components/HandoffModal";
 import { NewSessionModal } from "./components/NewSessionModal";
 import type { SettingsTab } from "./components/SettingsModal";
+import type { PkgJob } from "./components/ToolsPanel";
 import { BottomSheet, SheetOptionRow } from "./components/BottomSheet";
 
 const OTA_RECHECK_MS = 10 * 60 * 1000;
@@ -207,6 +208,7 @@ export const App: React.FC = () => {
   const [composerDraft, setComposerDraft] = useState("");
   const [boardTick, setBoardTick] = useState(0);
   const [pkgLogs, setPkgLogs] = useState<string[]>([]);
+  const [pkgJob, setPkgJob] = useState<PkgJob | null>(null);
   const [pkgDoneTick, setPkgDoneTick] = useState(0);
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -223,6 +225,8 @@ export const App: React.FC = () => {
   const [showNewSession, setShowNewSession] = useState(false);
   const [modalMode, setModalMode] = useState<"spawn" | "handoff" | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const showSettingsRef = useRef(false);
+  showSettingsRef.current = showSettings;
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("engines");
   const [toast, setToast] = useState<string | null>(null);
   const [otaStatus, setOtaStatus] = useState<OtaStatus | null>(null);
@@ -430,6 +434,17 @@ export const App: React.FC = () => {
     setNewProjErr("");
     setShowNewProject(true);
     if (isCompact) setShowSidebar(false);
+  };
+
+  const runPkgJob = async (label: string, start: () => Promise<unknown>) => {
+    setPkgLogs([]);
+    setPkgJob({ label, line: "Starting…", running: true, error: null });
+    try {
+      await start();
+    } catch (e: unknown) {
+      const error = e instanceof Error ? e.message : "Could not start the install";
+      setPkgJob({ label, line: "", running: false, error });
+    }
   };
 
   const openSettings = (tab: SettingsTab = "engines") => {
@@ -693,6 +708,9 @@ export const App: React.FC = () => {
     };
 
     const reloadMissed = () => {
+      // The end of a package job may be among what was missed.
+      setPkgJob((job) => (job ? { ...job, running: false } : job));
+      setPkgDoneTick((t) => t + 1);
       void loadWorkspaceRef.current(activeProjectIdRef.current);
       void loadMissedEvents();
     };
@@ -796,7 +814,14 @@ export const App: React.FC = () => {
               break;
             case "pkg_log":
               setPkgLogs((prev) => [...prev.slice(-200), msg.line]);
+              setPkgJob((job) => ({
+                label: job?.label ?? "",
+                line: msg.line,
+                running: !msg.done,
+                error: msg.error,
+              }));
               if (msg.done) {
+                if (!showSettingsRef.current) notify(msg.line);
                 setPkgDoneTick((t) => t + 1);
                 api.getInfo().then(setDaemonInfo).catch(() => {});
               }
@@ -1859,13 +1884,14 @@ export const App: React.FC = () => {
                 projectId={activeProjectId}
                 worktree={activeWorktree}
                 boardTick={boardTick}
-                refreshTick={diffRefreshTick}
+                refreshTick={diffRefreshTick + pkgDoneTick}
                 initialOpenFile={paletteOpenFile}
                 requestedTab={inspectorRequestedTab}
                 onChangedCount={setChangedFilesCount}
                 onQuoteToAgent={handleQuoteToAgent}
                 onStartIssueWorktree={handleStartIssueWorktree}
                 onWorktreeChanged={handleWorktreeChanged}
+                onOpenTools={() => openSettings("tools")}
                 onClose={isNarrowInspector ? () => setShowInspector(false) : undefined}
               />
             </Suspense>
@@ -2014,6 +2040,12 @@ export const App: React.FC = () => {
                 />
                 <span>Initialize Git repository</span>
               </label>
+              {newProjInitGit && daemonInfo && !daemonInfo.git_available && (
+                <span className="muted-label">
+                  Git isn’t installed yet. You can add it later in Settings → Tools, then create the
+                  repository from the Changes tab.
+                </span>
+              )}
               <div className="modal-footer">
                 <button
                   type="button"
@@ -2087,6 +2119,8 @@ export const App: React.FC = () => {
               pkgDoneTick={pkgDoneTick}
               onClose={() => setShowSettings(false)}
               pkgLogs={pkgLogs}
+              pkgJob={pkgJob}
+              onRunPkgJob={runPkgJob}
               onClearPkgLogs={() => setPkgLogs([])}
               onBridgesChanged={setBridges}
               onStartNativeClaudeSession={handleStartNativeClaudeSession}

@@ -1,11 +1,13 @@
 use crate::agy_native::{inspect_native_agy_status, install_official_agy_native};
 use crate::claude_native::{inspect_native_claude_status, install_official_claude_native};
 use crate::codex_native::{inspect_native_codex_status, install_official_codex_native};
-use crate::pkg::{bootstrap_prefix, ensure_dns_files, PkgManager};
+use crate::pkg::{bootstrap_prefix, ensure_dns_files, InstallMode, PkgManager};
+use crate::prefix::TERMUX_PKG;
 use anyhow::{anyhow, Context, Result};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -312,7 +314,7 @@ pub fn write_npm_engine_wrapper(
              elif command -v node >/dev/null 2>&1; then\n\
                NODE_BIN=\"$(command -v node)\"\n\
              else\n\
-               echo \"[Prabu Code] Node.js runtime not found. Install nodejs-lts in Settings -> Packages.\"\n\
+               echo \"[Prabu Code] Node.js runtime not found. Install it in Settings -> Tools.\"\n\
                exit 1\n\
              fi\n\
              export PREFIX=\"$PREFIX_DIR\"\n\
@@ -933,6 +935,34 @@ where
     Ok(())
 }
 
+/// The Node.js build to use: the LTS one, unless the user already has the current one.
+/// The two can't be installed side by side.
+fn node_package(prefix: &Path) -> &'static str {
+    let installed = PkgManager::new(prefix.to_path_buf(), *TERMUX_PKG, None).installed_versions();
+    if installed.contains_key("nodejs") {
+        "nodejs"
+    } else {
+        "nodejs-lts"
+    }
+}
+
+/// Packages that installed engines run on, with the name of the engine that needs them.
+pub(crate) fn packages_in_use(prefix: &Path) -> HashMap<String, String> {
+    let mut in_use = HashMap::new();
+    for engine in inspect_all_native_engines(prefix).into_iter().filter(|e| e.installed) {
+        let packages: &[&str] = match engine.runtime.as_str() {
+            "glibc" => &["glibc"],
+            "node-bionic" => &["nodejs-lts", "nodejs"],
+            "python-uv" => &["python", "uv"],
+            _ => &[],
+        };
+        for package in packages {
+            in_use.entry(package.to_string()).or_insert_with(|| engine.name.clone());
+        }
+    }
+    in_use
+}
+
 async fn ensure_pkg_prereqs<F>(
     prefix: &Path,
     target_pkg: &[u8; 10],
@@ -943,15 +973,9 @@ where
     F: FnMut(String) + Send + 'static,
 {
     let mgr = PkgManager::new(prefix.to_path_buf(), *target_pkg, None);
-    {
-        if let Ok(mut cb) = log.lock() {
-            cb("Updating Bionic package index...".to_string());
-        }
-    }
-    mgr.update().await.context("update package index")?;
     let list: Vec<String> = pkgs.iter().map(|s| (*s).to_string()).collect();
     let log_cb = Arc::clone(log);
-    mgr.install(&list, move |l| {
+    mgr.install(&list, InstallMode::Missing, move |l| {
         if let Ok(mut cb) = log_cb.lock() {
             cb(l);
         }
@@ -1005,7 +1029,7 @@ where
         ensure_pkg_prereqs(
             prefix,
             target_pkg,
-            &["dash", "ca-certificates", "git", "nodejs-lts"],
+            &["git", node_package(prefix), "npm"],
             log,
         )
         .await?;
@@ -1080,7 +1104,7 @@ where
         ensure_pkg_prereqs(
             prefix,
             target_pkg,
-            &["dash", "ca-certificates", "git", "python", "uv"],
+            &["git", "python", "uv"],
             log,
         )
         .await?;
@@ -1185,7 +1209,7 @@ where
         ensure_pkg_prereqs(
             prefix,
             target_pkg,
-            &["dash", "ca-certificates", "git", "nodejs-lts"],
+            &["git", node_package(prefix), "npm"],
             log,
         )
         .await?;
@@ -1329,7 +1353,7 @@ where
             })
         }
         "opencode" => {
-            ensure_pkg_prereqs(prefix, target_pkg, &["dash", "ca-certificates", "opencode"], &log)
+            ensure_pkg_prereqs(prefix, target_pkg, &["opencode"], &log)
                 .await?;
             Ok(NativeEngineInstallResult {
                 id: "opencode".into(),

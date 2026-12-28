@@ -832,7 +832,7 @@ pub fn diagnose_spawn_error(bin: &str, resolved: &Path, err: &std::io::Error) ->
                     if let Some(interp) = first_line.split_whitespace().next() {
                         if !Path::new(interp).exists() {
                             return format!(
-                                "Cannot launch ACP binary '{bin}' ({}): shebang interpreter '{interp}' is missing. Install 'dash' in Settings -> Packages (or run 'pkg install dash').",
+                                "Cannot launch ACP binary '{bin}' ({}): shebang interpreter '{interp}' is missing. Install 'dash' in Settings -> Tools (or run 'pkg install dash').",
                                 resolved.display()
                             );
                         }
@@ -849,12 +849,12 @@ pub fn diagnose_spawn_error(bin: &str, resolved: &Path, err: &std::io::Error) ->
             );
         }
         return format!(
-            "Cannot launch ACP binary '{bin}' ({}): not found. Install it in Settings -> Packages (e.g. 'opencode') or switch agent to Direct BYOK LLM.",
+            "Cannot launch ACP binary '{bin}' ({}): not found. Install it in Settings -> Tools (e.g. 'opencode') or switch agent to Direct BYOK LLM.",
             resolved.display()
         );
     }
     format!(
-        "Cannot launch ACP binary '{bin}' ({}): {err}. Check Settings -> Packages or switch agent to Direct BYOK LLM.",
+        "Cannot launch ACP binary '{bin}' ({}): {err}. Check Settings -> Tools or switch agent to Direct BYOK LLM.",
         resolved.display()
     )
 }
