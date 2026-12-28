@@ -1,7 +1,9 @@
 pub mod api;
 pub mod auth;
+pub mod blocked_calls;
 pub mod claude_terminal;
 pub mod engine_options;
+pub mod engine_terminal;
 pub mod github;
 pub mod handoff;
 pub mod orchestrator;
@@ -387,6 +389,7 @@ mod tests {
             ("GET", "/api/projects/proj/board/PLAN.md", json!({})),
             ("PUT", "/api/projects/proj/board/PLAN.md", json!({ "content": "# Plan" })),
             ("GET", "/api/worktrees/wt/diff", json!({})),
+            ("GET", "/api/running", json!({})),
         ] {
             let res = call(method, path, &asks, body).await;
             assert_eq!(res.status(), 200, "{method} {path}");

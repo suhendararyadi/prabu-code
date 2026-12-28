@@ -1,5 +1,4 @@
 use crate::auth::agent_may_call;
-use crate::claude_terminal;
 use crate::engine_options;
 use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
@@ -1429,7 +1428,7 @@ async fn delete_session(
             let _ = state.pty.kill(&pid);
         }
     }
-    claude_terminal::forget(&state, &id).await;
+    orchestrator::forget_terminal(&state, &id).await;
     match state.db.delete_session(id).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -2116,7 +2115,7 @@ async fn spawn_pty(
                 && orchestrator::session_tui_command(&sess.agent_kind) == Some(trimmed_cmd)
             {
                 match state.runs.lock_for_terminal(sid).await {
-                    Some(guard) => agent_tui_run = Some(guard),
+                    Some(guard) => agent_tui_run = Some((sess.agent_kind, guard)),
                     None => {
                         return err_resp(StatusCode::CONFLICT, orchestrator::AGENT_BUSY_IN_CHAT)
                     }
@@ -2223,6 +2222,7 @@ async fn spawn_pty(
         };
         let (raw_bin, launch_args) = prabu_agents::bridge::build_native_codex_launch(
             &state.prefix_dir,
+            &crate::blocked_calls::runner(),
             resume_sid.as_deref(),
         );
         let bin = if raw_bin == "sh" {
@@ -2271,11 +2271,7 @@ async fn spawn_pty(
     let mut env = state
         .child_env(body.session_id.as_deref(), terminal_secret_keys(trimmed_cmd))
         .await;
-    let followed_session = body
-        .session_id
-        .clone()
-        .filter(|_| agent_tui_run.is_some() && trimmed_cmd == "claude");
-    if let Some(sid) = &followed_session {
+    if let (Some((AgentKind::ClaudeBridge, _)), Some(sid)) = (&agent_tui_run, &body.session_id) {
         env.extend(orchestrator::claude_terminal_env(&state, sid).await);
     }
     match state
@@ -2283,12 +2279,10 @@ async fn spawn_pty(
         .spawn(id, &cmd, &args, &cwd, &env, body.rows, body.cols)
     {
         Ok(info) => {
-            if let Some(sid) = followed_session {
-                claude_terminal::follow(state.clone(), sid, info.id.clone());
-            }
             if let Some(sid) = body.session_id.filter(|s| !s.trim().is_empty()) {
-                if agent_tui_run.is_some() {
+                if let Some((kind, _)) = &agent_tui_run {
                     state.runs.register_tui(&sid, &info.id);
+                    orchestrator::follow_terminal(&state, &sid, kind, &info.id).await;
                 }
                 let _ = state
                     .db
@@ -2343,10 +2337,16 @@ async fn stop_running(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
     AxumPath(pid): AxumPath<i32>,
+    caller: Option<Extension<AgentCaller>>,
     Json(body): Json<StopBody>,
 ) -> Response {
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
+    }
+    if let Some(Extension(AgentCaller(id))) = caller {
+        if let Err(e) = running::name_for_agent(&state, &id, pid, body.started).await {
+            return err_resp(StatusCode::FORBIDDEN, e);
+        }
     }
     match running::stop(&state, pid, body.started).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),

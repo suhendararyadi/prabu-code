@@ -1,9 +1,12 @@
+use crate::blocked_calls;
 use crate::claude_terminal;
+use crate::engine_terminal::{self, Engine};
 use crate::engine_options;
 use crate::handoff::{
     context_packet, digest_session, files_modified_since, is_brief, original_request,
     recorded_files, shorten_strings, truncate_text, written_files,
 };
+use crate::running;
 use crate::state::{
     engine_secret_keys, terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS,
 };
@@ -122,7 +125,7 @@ pub async fn read_session_for_agent(
     messages_only: bool,
     max_tool_chars: usize,
 ) -> Result<Vec<CanonicalEvent>> {
-    sync_claude_terminal(state, session_id).await;
+    sync_terminal(state, session_id).await;
     let mut events = if messages_only {
         state.db.list_messages(session_id.to_string(), limit).await?
     } else {
@@ -146,10 +149,30 @@ pub async fn claude_terminal_env(state: &AppState, session_id: &str) -> Vec<(Str
     })
 }
 
-async fn sync_claude_terminal(state: &AppState, session_id: &str) {
+/// Follows a terminal that was just opened, for the engines of which that is possible.
+pub async fn follow_terminal(state: &AppState, session_id: &str, kind: &AgentKind, pty_id: &str) {
+    if *kind == AgentKind::ClaudeBridge {
+        claude_terminal::follow(state.clone(), session_id.to_string(), pty_id.to_string());
+    } else if let Some(engine) = Engine::of(kind) {
+        if let Err(e) = engine_terminal::follow(state, session_id, engine, pty_id).await {
+            tracing::warn!("cannot follow the terminal of {session_id}: {e:#}");
+        }
+    }
+}
+
+/// Imports what was said in the session's terminal so far.
+pub async fn sync_terminal(state: &AppState, session_id: &str) {
     if let Err(e) = claude_terminal::sync(state, session_id).await {
         tracing::warn!("could not read the Claude terminal of {session_id}: {e:#}");
     }
+    if let Err(e) = engine_terminal::sync(state, session_id).await {
+        tracing::warn!("could not read the terminal of {session_id}: {e:#}");
+    }
+}
+
+pub async fn forget_terminal(state: &AppState, session_id: &str) {
+    claude_terminal::forget(state, session_id).await;
+    engine_terminal::forget(state, session_id).await;
 }
 
 pub async fn append_and_emit(
@@ -268,7 +291,7 @@ pub async fn start_turn(
 
     // What was said in the terminal comes before this message.
     let closed_terminal = state.close_agent_tuis(&session_id) > 0;
-    sync_claude_terminal(&state, &session_id).await;
+    sync_terminal(&state, &session_id).await;
 
     if record_user_msg && !prompt.trim().is_empty() {
         append_and_emit(
@@ -991,7 +1014,7 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
                     let t = s.trim();
                     !t.is_empty() && t != "default"
                 });
-            build_native_codex_launch(&state.prefix_dir, resume_sid.as_deref())
+            build_native_codex_launch(&state.prefix_dir, &blocked_calls::runner(), resume_sid.as_deref())
         }
         AgentKind::KiloCli
         | AgentKind::QwenCli
@@ -1080,8 +1103,7 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
         KNOWN_SECRET_KEYS
     };
     let mut env = state.child_env(Some(&session.id), secret_keys).await;
-    let is_claude = session.agent_kind == AgentKind::ClaudeBridge;
-    if is_claude {
+    if session.agent_kind == AgentKind::ClaudeBridge {
         env.extend(claude_terminal_env(state, &session.id).await);
     }
     let wt_path = Path::new(&worktree.path);
@@ -1098,9 +1120,7 @@ pub async fn attach_session_tui(state: &AppState, session_id: &str) -> Result<(S
         .spawn(pty_id.clone(), &bin, &args, wt_path, &env, 32, 100)?;
     if is_agent_tui {
         state.runs.register_tui(&session.id, &pty_id);
-    }
-    if is_claude {
-        claude_terminal::follow(state.clone(), session.id.clone(), pty_id.clone());
+        follow_terminal(state, &session.id, &session.agent_kind, &pty_id).await;
     }
     state
         .db
@@ -1434,7 +1454,7 @@ async fn collect_context(
     source: &Session,
     worktree: &Worktree,
 ) -> Result<SessionContext> {
-    sync_claude_terminal(state, &source.id).await;
+    sync_terminal(state, &source.id).await;
     let messages = state.db.list_user_messages(source.id.clone()).await?;
     let recent_events = state.db.list_events(source.id.clone(), 400).await?;
     let request = original_request(&messages);
@@ -2227,6 +2247,30 @@ impl DaemonToolExecutor {
                 git::require_repo(&wt_root)?;
                 let diff = git::unified_diff(&wt_root, fp)?;
                 Ok(diff)
+            }
+            "prabu_process_list" => {
+                Ok(serde_json::to_string_pretty(&running::list(&self.state).await?)?)
+            }
+            "prabu_process_stop" => {
+                let number = |key: &str| {
+                    args.get(key).and_then(Value::as_u64).ok_or_else(|| anyhow!("missing {key}"))
+                };
+                let (pid, started) = (i32::try_from(number("pid")?)?, number("started")?);
+                let name = running::name_for_agent(&self.state, session_id, pid, started).await?;
+                let allowed = self
+                    .request_permission(
+                        session_id,
+                        "prabu_process_stop",
+                        &format!("Stop {name}"),
+                        args.clone(),
+                        cancel,
+                    )
+                    .await;
+                if !allowed {
+                    return Err(anyhow!("user rejected stopping {name}"));
+                }
+                running::stop(&self.state, pid, started).await?;
+                Ok(format!("Stopped {name}"))
             }
             other => Err(anyhow!("unknown tool: {other}")),
         }

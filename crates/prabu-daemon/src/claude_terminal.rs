@@ -174,27 +174,34 @@ async fn import_lines(state: &AppState, session_id: &str, cursor: &mut Cursor) -
     let Some(path) = &cursor.transcript else {
         return Ok(());
     };
-    let len = file_len(path).await;
-    if len <= cursor.offset {
-        return Ok(());
+    for (line, end) in new_lines(path, cursor.offset).await? {
+        for event in events_from_line(&line, &mut cursor.open_calls) {
+            append_and_emit(state, session_id, event).await?;
+        }
+        cursor.offset = end;
+    }
+    Ok(())
+}
+
+/// The lines of a JSONL file after `offset`, each with the offset at which it ends.
+pub async fn new_lines(path: &Path, offset: u64) -> Result<Vec<(Value, u64)>> {
+    if file_len(path).await <= offset {
+        return Ok(Vec::new());
     }
     let mut file = tokio::fs::File::open(path).await?;
-    file.seek(SeekFrom::Start(cursor.offset)).await?;
+    file.seek(SeekFrom::Start(offset)).await?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).await?;
 
-    for line in bytes.split_inclusive(|b| *b == b'\n') {
-        if !line.ends_with(b"\n") {
-            break; // Still being written.
-        }
-        if let Ok(value) = serde_json::from_slice::<Value>(line) {
-            for event in events_from_line(&value, &mut cursor.open_calls) {
-                append_and_emit(state, session_id, event).await?;
-            }
-        }
-        cursor.offset += line.len() as u64;
-    }
-    Ok(())
+    let mut end = offset;
+    Ok(bytes
+        .split_inclusive(|b| *b == b'\n')
+        .take_while(|line| line.ends_with(b"\n")) // The last one may still be being written.
+        .map(|line| {
+            end += line.len() as u64;
+            (serde_json::from_slice(line).unwrap_or_default(), end)
+        })
+        .collect())
 }
 
 async fn read_starts(path: &Path) -> Vec<SessionStart> {

@@ -170,6 +170,23 @@ pub fn tool_definitions() -> Vec<Value> {
                 "required": ["name", "content"]
             }
         }),
+        json!({
+            "name": "prabu_process_list",
+            "description": "List the running agents, terminals and servers with their ports, folder and the session that started them. Servers outlive the turn that started them, so look here before you start one.",
+            "parameters": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "prabu_process_stop",
+            "description": "Stop a server or other background program of this project, with everything it started (subject to user approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "integer" },
+                    "started": { "type": "integer", "description": "From prabu_process_list" }
+                },
+                "required": ["pid", "started"]
+            }
+        }),
     ]
 }
 

@@ -63,7 +63,7 @@ Orchestrate **12 native Android ARM64 coding agent CLIs** — **Claude Code**, *
 | Bionic-Safe PTY | [`crates/prabu-pty`](crates/prabu-pty) | Pure POSIX PTY manager (`posix_openpt`), 2 MiB scrollback buffer, OSC 7501 status detection |
 | Agent Drivers | [`crates/prabu-agents`](crates/prabu-agents) | ACP v1 stdio client, Claude stream-json driver, Codex JSONL driver, Direct LLM tool loop, SSH/TUI launcher |
 | Package & Binary Manager | [`crates/prabu-box`](crates/prabu-box) | 10-byte prefix rewriter (`com.termux` → `com.prb.cc`), dual-repo `.deb` installer, verified CLI downloaders |
-| MCP Orchestrator | [`crates/prabu-mcp`](crates/prabu-mcp) | `prabu-ctl` MCP JSON-RPC 2.0 server & CLI exposing 9 inter-agent orchestration tools |
+| MCP Orchestrator | [`crates/prabu-mcp`](crates/prabu-mcp) | `prabu-ctl` MCP JSON-RPC 2.0 server & CLI exposing 11 inter-agent orchestration tools |
 | Local Daemon & OTA | [`crates/prabu-daemon`](crates/prabu-daemon) | Loopback Axum REST/WS daemon (`127.0.0.1:45207`), auth/CSRF guards, Hybrid 2-Tier OTA engine |
 | Mobile-First Web UI | [`web/`](web) | React 18, TypeScript, Vite, Vanilla CSS, `@xterm/xterm`, `react-markdown` |
 | Thin Android Shell | [`android/`](android) | Pure platform Java (zero AndroidX), ForegroundService, `AndroidKeyStore` vault, DNS sync, `ApkFileProvider` |

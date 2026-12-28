@@ -1,12 +1,14 @@
 //! What runs in the app right now: agents, terminals, and the servers they left behind.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use prabu_core::processes::{self, Process};
 use prabu_core::Session;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
+use crate::outside;
 use crate::state::AppState;
 
 const GRACE: Duration = Duration::from_secs(3);
@@ -44,6 +46,41 @@ pub async fn list(state: &AppState) -> Result<Vec<Running>> {
         programs().iter().filter_map(|program| describe(&state, &sessions, program)).collect()
     })
     .await?)
+}
+
+/// The name of a program that the agent of `session_id` may stop. Agents, terminals and the
+/// programs of other projects are left to the user.
+pub async fn name_for_agent(
+    state: &AppState,
+    session_id: &str,
+    pid: i32,
+    started: u64,
+) -> Result<String> {
+    let program = list(state).await?.into_iter().find(|p| (p.pid, p.started) == (pid, started));
+    let program = program.ok_or_else(|| anyhow!("It is not running any more."))?;
+    let caller = state.db.get_session(session_id.to_string()).await?;
+    let caller = caller.ok_or_else(|| anyhow!("session {session_id} not found"))?;
+    let origin = match &program.session_id {
+        Some(id) => state.db.get_session(id.clone()).await?.map(|s| s.project_id),
+        None => None,
+    };
+    let in_project = match origin {
+        Some(project) => project == caller.project_id,
+        None => {
+            let worktrees = state.db.list_worktrees(Some(caller.project_id)).await?;
+            let folder = program.folder.as_deref().map(Path::new);
+            folder.is_some_and(|folder| {
+                let ids: Vec<_> = folder.ancestors().filter_map(outside::identity).collect();
+                worktrees
+                    .iter()
+                    .any(|w| outside::identity(Path::new(&w.path)).is_some_and(|id| ids.contains(&id)))
+            })
+        }
+    };
+    if program.kind != "program" || !in_project {
+        bail!("Only the user can stop this one, in Settings, Running.");
+    }
+    Ok(program.name)
 }
 
 /// Ends a program from the list, with everything it started.
@@ -331,7 +368,7 @@ wait
         until(|| async { (!state.runs.is_active("running-test")).then_some(()) }).await;
         std::fs::remove_file(prefix.join("home/command")).unwrap();
 
-        // The same from the list, which is not for agents.
+        // The same from the list. Agents may not stop each other.
         let http = reqwest::Client::new();
         let call = |path: String, started: u64, token: &str| {
             let request = http.post(format!("{url}/api/running/{path}/stop")).bearer_auth(token);
@@ -348,6 +385,21 @@ wait
         assert_eq!(call(pid, agent.started, &token).await, 200);
         until(gone(running.pid)).await;
         until(|| async { (!state.runs.is_active("running-test")).then_some(()) }).await;
+
+        // A server that was cut loose from its chat may be stopped by an agent of the project.
+        let script = "setsid sleep 63 >/dev/null 2>&1 &";
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .env("PRABU_SESSION_ID", "running-test")
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        let server = until(find("program")).await;
+        assert_eq!(server.name, "sleep 63");
+        let request = http.get(format!("{url}/api/running")).bearer_auth(&agent_token);
+        assert_eq!(request.send().await.unwrap().status().as_u16(), 200);
+        assert_eq!(call(server.pid.to_string(), server.started, &agent_token).await, 200);
+        until(gone(server.pid)).await;
         let session = state.db.get_session("running-test".into()).await.unwrap().unwrap();
         assert_eq!(session.status, SessionStatus::Idle);
 

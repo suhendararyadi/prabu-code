@@ -148,18 +148,27 @@ pub fn build_native_agy_launch(
 /// Builds a native static musl launch command for OpenAI Codex CLI (`codex`).
 /// When `resume_session_id` is supplied, runs `codex resume <id>` and falls back
 /// gracefully to a fresh TUI session if the thread is missing.
+///
+/// `runner` is the start of a command line that runs Codex past the system calls Android blocks.
 pub fn build_native_codex_launch(
     prefix_dir: &Path,
+    runner: &str,
     resume_session_id: Option<&str>,
 ) -> (String, Vec<String>) {
     let prefix_str = prefix_dir.to_string_lossy();
     let exec_expr = match resume_session_id.and_then(sanitize_session_id) {
         Some(sid) => resume_or_fresh(
-            &format!("\"$TARGET_BIN\" resume \"{sid}\""),
-            "\"$TARGET_BIN\"",
+            &format!("{runner} \"$TARGET_BIN\" resume \"{sid}\" $OPTIONS"),
+            &format!("{runner} \"$TARGET_BIN\" $OPTIONS"),
         ),
-        None => "exec \"$TARGET_BIN\"".to_string(),
+        None => format!("exec {runner} \"$TARGET_BIN\" $OPTIONS"),
     };
+    // Its background server is not part of the program that Prabu Code installs. Older versions
+    // have neither that nor the option.
+    let exec_expr = format!(
+        "case \"$(\"$TARGET_BIN\" --help 2>/dev/null)\" in \
+         *--no-daemon*) OPTIONS=--no-daemon ;; *) OPTIONS= ;; esac; {exec_expr}"
+    );
     let script = format!(
         "PREFIX_DIR=\"${{PREFIX:-{prefix_str}}}\"; \
          HOME_DIR=\"${{HOME:-$PREFIX_DIR/home}}\"; \
@@ -429,15 +438,16 @@ mod tests {
     #[test]
     fn builds_native_codex_launch_with_and_without_resume() {
         let prefix = Path::new("/data/data/com.prb.cc/files/usr");
-        let (bin, args) = build_native_codex_launch(prefix, None);
+        let (bin, args) = build_native_codex_launch(prefix, "\"/lib/daemon\" run", None);
         assert_eq!(bin, "sh");
         assert_eq!(args[0], "-c");
         assert!(!args[1].contains("resume \""));
         assert!(args[1].contains("Settings -> Engines -> Codex CLI"));
+        assert!(args[1].contains("exec \"/lib/daemon\" run \"$TARGET_BIN\" $OPTIONS;"));
 
-        let (_, res_args) = build_native_codex_launch(prefix, Some("thr_123-xy"));
-        assert!(res_args[1].contains("resume \"thr_123-xy\""));
-        assert!(res_args[1].contains("exec \"$TARGET_BIN\"; }"));
+        let (_, res_args) = build_native_codex_launch(prefix, "\"/lib/daemon\" run", Some("thr_123-xy"));
+        assert!(res_args[1].contains("resume \"thr_123-xy\" $OPTIONS ||"));
+        assert!(res_args[1].contains("exec \"/lib/daemon\" run \"$TARGET_BIN\" $OPTIONS; }"));
     }
 
     #[test]

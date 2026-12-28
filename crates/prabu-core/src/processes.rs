@@ -133,6 +133,11 @@ impl Process {
         })
     }
 
+    pub fn open_files(&self) -> Vec<PathBuf> {
+        let entries = fs::read_dir(format!("/proc/{}/fd", self.pid)).into_iter().flatten().flatten();
+        entries.filter_map(|entry| fs::read_link(entry.path()).ok()).collect()
+    }
+
     /// The TCP ports it accepts connections on.
     pub fn ports(&self) -> Vec<u16> {
         if !may_copy_sockets() {
