@@ -57,7 +57,7 @@ import { NewSessionModal } from "./components/NewSessionModal";
 import type { SettingsTab } from "./components/SettingsModal";
 import { BottomSheet, SheetOptionRow } from "./components/BottomSheet";
 
-const OTA_RECHECK_MS = 60 * 60 * 1000;
+const OTA_RECHECK_MS = 10 * 60 * 1000;
 const RECOVERY_SEEN_KEY = "prabu_recovery_seen";
 
 const TerminalPane = React.lazy(() =>
@@ -228,7 +228,7 @@ export const App: React.FC = () => {
   const [otaStatus, setOtaStatus] = useState<OtaStatus | null>(null);
   const [otaCheck, setOtaCheck] = useState<OtaCheckResult | null>(null);
   const [otaProgress, setOtaProgress] = useState<OtaProgressEvent | null>(null);
-  const [otaBannerDismissed, setOtaBannerDismissed] = useState(false);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
   const [otaApplyingWeb, setOtaApplyingWeb] = useState(false);
   const lastOtaCheckRef = useRef(0);
 
@@ -410,6 +410,11 @@ export const App: React.FC = () => {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3000);
   }, []);
 
+  // Dismissing the banner hides this update, not the ones after it.
+  const offeredUpdate = otaCheck
+    ? `${otaCheck.manifest.app?.version} ${otaCheck.manifest.web?.version}`
+    : null;
+
   const recoveryNotice = daemonInfo?.recovery_notice;
   const [seenRecoveryNotice, setSeenRecoveryNotice] = useState(() =>
     localStorage.getItem(RECOVERY_SEEN_KEY)
@@ -513,9 +518,9 @@ export const App: React.FC = () => {
     boot();
   }, [loadWorkspace, autoCheckOta]);
 
-  // The app can stay open for days, so look for updates again when the user returns to it.
+  // The app can stay open for days, so look for updates again while it is in use.
   useEffect(() => {
-    const onVisible = () => {
+    const recheck = () => {
       if (
         document.visibilityState === "visible" &&
         lastOtaCheckRef.current > 0 &&
@@ -524,8 +529,12 @@ export const App: React.FC = () => {
         autoCheckOta();
       }
     };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
+    document.addEventListener("visibilitychange", recheck);
+    const timer = window.setInterval(recheck, 60 * 1000);
+    return () => {
+      document.removeEventListener("visibilitychange", recheck);
+      window.clearInterval(timer);
+    };
   }, [autoCheckOta]);
 
   const handleQuickApplyWebOta = useCallback(async () => {
@@ -1651,7 +1660,7 @@ export const App: React.FC = () => {
               </button>
             </div>
           )}
-          {!otaBannerDismissed &&
+          {dismissedUpdate !== offeredUpdate &&
             otaCheck &&
             (otaCheck.web_update_available || otaCheck.app_update_available) && (
               <div className="ota-banner" role="status">
@@ -1682,7 +1691,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="icon-btn"
-                    onClick={() => setOtaBannerDismissed(true)}
+                    onClick={() => setDismissedUpdate(offeredUpdate)}
                     aria-label="Dismiss update banner"
                   >
                     <X size={15} />
@@ -2092,7 +2101,7 @@ export const App: React.FC = () => {
               onOtaStatusChange={setOtaStatus}
               onOtaCheckChange={(c) => {
                 setOtaCheck(c);
-                setOtaBannerDismissed(false);
+                setDismissedUpdate(null);
               }}
               onOtaNotify={notify}
             />
