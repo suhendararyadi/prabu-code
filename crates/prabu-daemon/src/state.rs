@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch, OwnedMutexGuard, RwLock};
@@ -264,6 +264,10 @@ pub struct AppState {
     pub secrets: Arc<RwLock<HashMap<String, String>>>,
     pub previews: crate::preview::PreviewProxies,
     pub runs: SessionRuns,
+    /// Held while a project folder is copied or put back, by worktree id.
+    folder_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Installs and removals that are running.
+    pub package_jobs: Arc<AtomicUsize>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
     pub max_workers: Arc<RwLock<usize>>,
     pub acp: prabu_agents::AcpManager,
@@ -309,6 +313,8 @@ impl AppState {
             secrets: Arc::new(RwLock::new(initial_secrets)),
             previews: Default::default(),
             runs: SessionRuns::default(),
+            folder_locks: Default::default(),
+            package_jobs: Default::default(),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             max_workers: Arc::new(RwLock::new(max_workers.max(1))),
             acp: prabu_agents::AcpManager::new(),
@@ -320,6 +326,10 @@ impl AppState {
 
     pub fn emit(&self, msg: WsBroadcast) {
         let _ = self.event_tx.send(msg);
+    }
+
+    pub fn folder_lock(&self, worktree_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.folder_locks.lock().unwrap().entry(worktree_id.to_string()).or_default().clone()
     }
 
     pub async fn secrets_snapshot(&self) -> HashMap<String, String> {
@@ -410,6 +420,10 @@ impl AppState {
             "XDG_CACHE_HOME".into(),
             home_path.join(".cache").to_string_lossy().to_string(),
         ));
+
+        if let Some(shell) = prabu_box::agent_shell(&self.prefix_dir) {
+            env.push(("SHELL".into(), shell.to_string_lossy().to_string()));
+        }
 
         let lib_dir = self.prefix_dir.join("lib");
         if lib_dir.exists() {

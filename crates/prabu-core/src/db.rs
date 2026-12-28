@@ -121,6 +121,18 @@ impl DbHandle {
         .await
     }
 
+    /// Marks a project as a Git repository, once it became one after it was added.
+    pub async fn set_project_git(&self, id: String, default_branch: String) -> Result<()> {
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE projects SET is_git = 1, default_branch = ?2 WHERE id = ?1",
+                params![id, default_branch],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn list_projects(&self) -> Result<Vec<Project>> {
         self.run(|conn| {
             let mut stmt = conn.prepare(
@@ -496,6 +508,15 @@ impl DbHandle {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.reverse();
             Ok(rows)
+        })
+        .await
+    }
+
+    pub async fn get_event(&self, session_id: String, id: String) -> Result<Option<CanonicalEvent>> {
+        self.run(move |conn| {
+            let sql = "SELECT id, session_id, seq, payload_json, created_at FROM events
+                 WHERE id = ?1 AND session_id = ?2";
+            Ok(conn.query_row(sql, params![id, session_id], event_from_row).optional()?)
         })
         .await
     }

@@ -10,12 +10,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **API Keys Tab**: Settings shows for every key which engines can use it, whether they are installed, and starts a chat with one of them. Engines that only receive a key are named separately. An error about a missing key opens that key.
 
 ### Changed
-- **Engines in One List**: installed engines come first, each on one line that opens for its keys, updates and terminal. Install progress is shown at the engine itself, and Claude Code installs glibc and bash on its own first.
+- **Engines in One List**: installed engines come first, each on one line that opens for its keys, updates and terminal. Install progress is shown at the engine itself and goes on when Settings is closed. Claude Code brings the glibc and bash it needs.
 
 ### Fixed
 - **New Keys in Open Chats**: OpenCode and other ACP engines kept the old key until the app was restarted. They now use a saved key from the next message and continue the same conversation.
 - **Models of a New Key**: the model list for new chats did not change after a key was saved or removed.
 - **Keys With Unusual Characters**: such a key could stop Settings and the start page from loading.
+
+## [1.7.0] - 2026-12-28
+
+### Added
+- **Undo What an Agent Changed**: when a turn changed files, the chat lists them with the lines added and removed, and each opens to its diff. **Undo** puts them back to how they were before the turn, and earlier turns offer to go back to before them. You first see which files change, and going back can itself be undone. The agent is told on your next message, so it reads those files again. This needs Git (Settings, Tools) but no repository in the project, and it leaves the project's own Git history and staged changes alone.
+  - Ignored files, `node_modules` and similar folders, files over 10 MB and the project board are not included, nor is what an agent does in a terminal. Copies are kept inside the app for 30 days.
+
+## [1.6.0] - 2026-12-28
+
+### Added
+- **Tools in One Tap**: Settings has a Tools page that installs Git (with GitHub CLI and SSH), Node.js, Bun, Go, Python, Rust and C/C++ build tools. Each one shows its version, the size of the download and the space it takes, and can be updated, reinstalled or removed. All other packages can still be searched below.
+- **Updates and Removal of Packages**: installed packages can be brought up to date one by one or all at once. Removing one also removes what was only installed for it, and is refused while something else needs it. Packages from earlier versions have to be reinstalled once before they can be removed. In a terminal: `pkg upgrade`, `pkg remove` and `pkg reinstall`.
+- **Git From the Changes Tab**: it says when Git is missing or the folder has no repository, and offers to install or create it. Before, it only said there were no changes.
+
+### Changed
+- **Lighter Installs**: packages are unpacked by way of a file instead of memory, so large ones such as Go fit on devices with less of it. Free space is checked first, downloads are retried, and an interrupted install continues with the files it already has. Installs keep running while the screen is off.
+- **Package List**: it is refreshed once a day, and when the server no longer has a listed file, instead of before every engine install.
+
+### Fixed
+- **Scripts That Start With `/usr/bin/env`**: Android has no such file, so `npm run`, `./gradlew` and many other scripts failed with "bad interpreter" when an agent ran them. Terminals and agents now use a shell that finds it.
+- **Engines Based on Node.js**: npm is a package of its own now, so installing Qwen, Kimi and the like on a new device failed with "npm binary not found". It is installed along with Node.js.
+- **Packages Overwrote the App's Own Commands**: `pkg` and `xdg-open` stay Prabu Code's after installing Termux packages with the same names, and settings files you changed survive an update.
+- **Update Banner Came Late**: the app looked for updates at most once an hour, and only when you returned to it. It now looks every ten minutes while it is open. Closing the banner hides that update only, not the next one.
 
 ## [1.5.1] - 2026-12-28
 

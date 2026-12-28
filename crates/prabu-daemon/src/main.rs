@@ -4,11 +4,12 @@ use prabu_box::{
 };
 use prabu_core::storage::back_up_daily;
 use prabu_core::{DbHandle, SessionStatus};
-use prabu_daemon::{claude_terminal, orchestrator};
+use prabu_daemon::{claude_terminal, orchestrator, undo};
 use prabu_daemon::state::KNOWN_SECRET_KEYS;
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -176,6 +177,7 @@ async fn main() -> Result<()> {
     });
 
     let db_path = data_dir.join("prabu.db");
+    let state_for_upkeep = state.clone();
     tokio::spawn(async move {
         // Opening the app comes first.
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -189,6 +191,7 @@ async fn main() -> Result<()> {
                 Ok(Err(e)) => tracing::error!("database backup failed: {e:#}"),
                 Err(e) => tracing::error!("database backup stopped: {e}"),
             }
+            undo::clean_up(&state_for_upkeep).await;
         }
     });
 
@@ -222,7 +225,9 @@ async fn main() -> Result<()> {
             let check_activity = |st: &AppState, last: &mut Option<(bool, usize, usize)>| {
                 let active_workers = st.active_turn_count();
                 let active_ptys = st.pty.active_count();
-                let working = active_workers > 0 || active_ptys > 0;
+                // An install has to keep going while the screen is off, too.
+                let installing = st.package_jobs.load(Ordering::Relaxed) > 0;
+                let working = active_workers > 0 || active_ptys > 0 || installing;
                 let cur = (working, active_workers, active_ptys);
                 if *last != Some(cur) {
                     *last = Some(cur);

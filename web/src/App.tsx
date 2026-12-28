@@ -55,9 +55,10 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HandoffModal } from "./components/HandoffModal";
 import { NewSessionModal } from "./components/NewSessionModal";
 import type { SettingsTab } from "./components/SettingsModal";
+import type { PkgJob } from "./components/ToolsPanel";
 import { BottomSheet, SheetOptionRow } from "./components/BottomSheet";
 
-const OTA_RECHECK_MS = 60 * 60 * 1000;
+const OTA_RECHECK_MS = 10 * 60 * 1000;
 const RECOVERY_SEEN_KEY = "prabu_recovery_seen";
 
 const TerminalPane = React.lazy(() =>
@@ -207,6 +208,7 @@ export const App: React.FC = () => {
   const [composerDraft, setComposerDraft] = useState("");
   const [boardTick, setBoardTick] = useState(0);
   const [pkgLogs, setPkgLogs] = useState<string[]>([]);
+  const [pkgJob, setPkgJob] = useState<PkgJob | null>(null);
   const [pkgDoneTick, setPkgDoneTick] = useState(0);
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -223,13 +225,15 @@ export const App: React.FC = () => {
   const [showNewSession, setShowNewSession] = useState(false);
   const [modalMode, setModalMode] = useState<"spawn" | "handoff" | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const showSettingsRef = useRef(false);
+  showSettingsRef.current = showSettings;
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("engines");
   const [settingsInitialKey, setSettingsInitialKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [otaStatus, setOtaStatus] = useState<OtaStatus | null>(null);
   const [otaCheck, setOtaCheck] = useState<OtaCheckResult | null>(null);
   const [otaProgress, setOtaProgress] = useState<OtaProgressEvent | null>(null);
-  const [otaBannerDismissed, setOtaBannerDismissed] = useState(false);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null);
   const [otaApplyingWeb, setOtaApplyingWeb] = useState(false);
   const lastOtaCheckRef = useRef(0);
 
@@ -411,6 +415,11 @@ export const App: React.FC = () => {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3000);
   }, []);
 
+  // Dismissing the banner hides this update, not the ones after it.
+  const offeredUpdate = otaCheck
+    ? `${otaCheck.manifest.app?.version} ${otaCheck.manifest.web?.version}`
+    : null;
+
   const recoveryNotice = daemonInfo?.recovery_notice;
   const [seenRecoveryNotice, setSeenRecoveryNotice] = useState(() =>
     localStorage.getItem(RECOVERY_SEEN_KEY)
@@ -426,6 +435,17 @@ export const App: React.FC = () => {
     setNewProjErr("");
     setShowNewProject(true);
     if (isCompact) setShowSidebar(false);
+  };
+
+  const runPkgJob = async (label: string, start: () => Promise<unknown>) => {
+    setPkgLogs([]);
+    setPkgJob({ label, line: "Starting…", running: true, error: null });
+    try {
+      await start();
+    } catch (e: unknown) {
+      const error = e instanceof Error ? e.message : "Could not start the install";
+      setPkgJob({ label, line: "", running: false, error });
+    }
   };
 
   const openSettings = (tab: SettingsTab = "engines", key?: string) => {
@@ -515,9 +535,9 @@ export const App: React.FC = () => {
     boot();
   }, [loadWorkspace, autoCheckOta]);
 
-  // The app can stay open for days, so look for updates again when the user returns to it.
+  // The app can stay open for days, so look for updates again while it is in use.
   useEffect(() => {
-    const onVisible = () => {
+    const recheck = () => {
       if (
         document.visibilityState === "visible" &&
         lastOtaCheckRef.current > 0 &&
@@ -526,8 +546,12 @@ export const App: React.FC = () => {
         autoCheckOta();
       }
     };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
+    document.addEventListener("visibilitychange", recheck);
+    const timer = window.setInterval(recheck, 60 * 1000);
+    return () => {
+      document.removeEventListener("visibilitychange", recheck);
+      window.clearInterval(timer);
+    };
   }, [autoCheckOta]);
 
   const handleQuickApplyWebOta = useCallback(async () => {
@@ -686,6 +710,9 @@ export const App: React.FC = () => {
     };
 
     const reloadMissed = () => {
+      // The end of a package job may be among what was missed.
+      setPkgJob((job) => (job ? { ...job, running: false } : job));
+      setPkgDoneTick((t) => t + 1);
       void loadWorkspaceRef.current(activeProjectIdRef.current);
       void loadMissedEvents();
     };
@@ -761,6 +788,9 @@ export const App: React.FC = () => {
                   };
                 });
               }
+              if (msg.event.payload.type === "files_changed") {
+                setDiffRefreshTick((t) => t + 1);
+              }
               if (msg.event.session_id === activeSessionIdRef.current) {
                 if (msg.event.seq > lastEventSeqRef.current) {
                   lastEventSeqRef.current = msg.event.seq;
@@ -789,7 +819,14 @@ export const App: React.FC = () => {
               break;
             case "pkg_log":
               setPkgLogs((prev) => [...prev.slice(-200), msg.line]);
+              setPkgJob((job) => ({
+                label: job?.label ?? "",
+                line: msg.line,
+                running: !msg.done,
+                error: msg.error,
+              }));
               if (msg.done) {
+                if (!showSettingsRef.current) notify(msg.line);
                 setPkgDoneTick((t) => t + 1);
                 api.getInfo().then(setDaemonInfo).catch(() => {});
               }
@@ -1557,7 +1594,7 @@ export const App: React.FC = () => {
               </button>
             </div>
           )}
-          {!otaBannerDismissed &&
+          {dismissedUpdate !== offeredUpdate &&
             otaCheck &&
             (otaCheck.web_update_available || otaCheck.app_update_available) && (
               <div className="ota-banner" role="status">
@@ -1588,7 +1625,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="icon-btn"
-                    onClick={() => setOtaBannerDismissed(true)}
+                    onClick={() => setDismissedUpdate(offeredUpdate)}
                     aria-label="Dismiss update banner"
                   >
                     <X size={15} />
@@ -1757,13 +1794,14 @@ export const App: React.FC = () => {
                 projectId={activeProjectId}
                 worktree={activeWorktree}
                 boardTick={boardTick}
-                refreshTick={diffRefreshTick}
+                refreshTick={diffRefreshTick + pkgDoneTick}
                 initialOpenFile={paletteOpenFile}
                 requestedTab={inspectorRequestedTab}
                 onChangedCount={setChangedFilesCount}
                 onQuoteToAgent={handleQuoteToAgent}
                 onStartIssueWorktree={handleStartIssueWorktree}
                 onWorktreeChanged={handleWorktreeChanged}
+                onOpenTools={() => openSettings("tools")}
                 onClose={isNarrowInspector ? () => setShowInspector(false) : undefined}
               />
             </Suspense>
@@ -1912,6 +1950,12 @@ export const App: React.FC = () => {
                 />
                 <span>Initialize Git repository</span>
               </label>
+              {newProjInitGit && daemonInfo && !daemonInfo.git_available && (
+                <span className="muted-label">
+                  Git isn’t installed yet. You can add it later in Settings → Tools, then create the
+                  repository from the Changes tab.
+                </span>
+              )}
               <div className="modal-footer">
                 <button
                   type="button"
@@ -1986,7 +2030,8 @@ export const App: React.FC = () => {
               pkgDoneTick={pkgDoneTick}
               onClose={() => setShowSettings(false)}
               pkgLogs={pkgLogs}
-              onClearPkgLogs={() => setPkgLogs([])}
+              pkgJob={pkgJob}
+              onRunPkgJob={runPkgJob}
               onBridgesChanged={setBridges}
               onStartEngineSession={handleStartEngineSession}
               onOpenEngineTerminal={handleOpenEngineTerminal}
@@ -1996,7 +2041,7 @@ export const App: React.FC = () => {
               onOtaStatusChange={setOtaStatus}
               onOtaCheckChange={(c) => {
                 setOtaCheck(c);
-                setOtaBannerDismissed(false);
+                setDismissedUpdate(null);
               }}
               onOtaNotify={notify}
             />

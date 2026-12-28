@@ -1,4 +1,5 @@
 pub mod board;
+pub mod checkpoint;
 pub mod db;
 pub mod git;
 pub mod models;

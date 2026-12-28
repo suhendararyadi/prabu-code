@@ -8,6 +8,7 @@ pub mod orchestrator;
 pub mod ota;
 pub mod preview;
 pub mod state;
+pub mod undo;
 
 pub use api::build_router;
 pub use auth::AuthState;
@@ -424,6 +425,88 @@ mod tests {
 
         assert_eq!(call("DELETE", "/api/sessions/asks", &host, json!({})).await.status(), 200);
         assert_eq!(call("GET", "/api/sessions", &asks, json!({})).await.status(), 401);
+    }
+
+    #[tokio::test]
+    async fn terminals_and_agents_get_the_shell_that_finds_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        let state = AppState::new(
+            DbHandle::open_in_memory().unwrap(),
+            PtyManager::new(),
+            AuthState::load_or_generate(None, Some("a".repeat(64)), "127.0.0.1".into()).unwrap(),
+            tmp.path().join("data"),
+            prefix.clone(),
+            tmp.path().join("web"),
+            *b"com.prb.cc",
+            "http://127.0.0.1:1".into(),
+            None,
+            3,
+        );
+        let shell_of = |env: Vec<(String, String)>| {
+            env.into_iter().find(|(k, _)| k == "SHELL").map(|(_, v)| v)
+        };
+        assert_eq!(shell_of(state.child_env(None, &[]).await), None);
+
+        for file in ["bin/bash", "lib/libtermux-exec-ld-preload.so"] {
+            std::fs::create_dir_all(prefix.join(file).parent().unwrap()).unwrap();
+            std::fs::write(prefix.join(file), "").unwrap();
+        }
+        prabu_box::bootstrap_prefix(&prefix, b"com.prb.cc").unwrap();
+        let shell = prefix.join("libexec/prabu/bash").to_string_lossy().to_string();
+        assert_eq!(shell_of(state.child_env(None, &[]).await), Some(shell.clone()));
+        assert_eq!(orchestrator::default_shell(&prefix), shell);
+    }
+
+    #[tokio::test]
+    async fn a_folder_without_git_says_so_and_can_become_a_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let db = DbHandle::open_in_memory().unwrap();
+        let host = "g".repeat(64);
+        let auth = AuthState::load_or_generate(None, Some(host.clone()), "127.0.0.1".into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = AppState::new(
+            db.clone(),
+            PtyManager::new(),
+            auth,
+            tmp.path().join("data"),
+            tmp.path().join("prefix"),
+            tmp.path().join("web"),
+            *b"com.prb.cc",
+            url.clone(),
+            None,
+            3,
+        );
+        tokio::spawn(async move { axum::serve(listener, build_router(state)).await });
+        let http = reqwest::Client::new();
+        let project: serde_json::Value = http
+            .post(format!("{url}/api/projects"))
+            .bearer_auth(&host)
+            .json(&json!({ "name": "App", "root_path": folder, "init_git": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let worktree = format!("{url}/api/worktrees/{}", project["worktree"]["id"].as_str().unwrap());
+        let get = |path: &str| {
+            let request = http.get(format!("{worktree}{path}")).bearer_auth(&host);
+            async move { request.send().await.unwrap().json::<serde_json::Value>().await.unwrap() }
+        };
+
+        assert_eq!(get("/repo").await, json!({ "is_repo": false, "git_installed": true }));
+        let note = get("/diff").await["note"].as_str().unwrap().to_string();
+        assert!(note.contains("not a Git repository"), "{note}");
+
+        let created = http.post(format!("{worktree}/repo")).bearer_auth(&host).send().await.unwrap();
+        assert_eq!(created.status(), 200);
+        assert_eq!(get("/repo").await["is_repo"], true);
+        assert_eq!(get("/diff").await, json!({ "diff": "" }));
+        assert!(db.list_projects().await.unwrap()[0].is_git);
     }
 
     #[tokio::test]
@@ -2111,7 +2194,8 @@ for line in sys.stdin:
             Some("kl-int-77")
         );
 
-        // Attach TUI on both sessions
+        // Attach TUI on both sessions, once chat has let go of them
+        eventually("turns to finish", || state.active_turn_count() == 0).await;
         let zc_tui = http
             .post(format!("{daemon_url}/api/sessions/{zc_id}/attach-tui"))
             .bearer_auth(&tok)

@@ -4,19 +4,14 @@ import { AgentKind, NativeEngineStatus } from "../api/client";
 import { KEY_SPECS, KeyStatuses } from "../api/keys";
 import { AgentMark } from "./AgentMark";
 import { SettingsItem } from "./SettingsItem";
-
-export interface EngineJob {
-  engineId: string;
-  text: string;
-  running: boolean;
-}
+import { PkgJob } from "./ToolsPanel";
 
 interface SettingsEnginesProps {
   engines: NativeEngineStatus[];
   keys: KeyStatuses;
   openEngine: string | null;
   busy: boolean;
-  job: EngineJob | null;
+  job: PkgJob | null;
   logs: string[];
   onOpenEngine: (id: string | null) => void;
   onRefresh: () => void;
@@ -73,7 +68,7 @@ const EngineItem: React.FC<SettingsEnginesProps & { engine: NativeEngineStatus }
   onOpenTerminal,
   onShowKey,
 }) => {
-  const ownJob = job?.engineId === engine.id ? job : null;
+  const ownJob = job?.label === engine.name ? job : null;
   const installing = !!job?.running;
   const usableKeys = KEY_SPECS.filter((s) => keys[s.key]?.used_by?.includes(engine.agent_kind));
   const version = engine.version ? `v${engine.version}` : "Installed";
@@ -81,7 +76,7 @@ const EngineItem: React.FC<SettingsEnginesProps & { engine: NativeEngineStatus }
     <SettingsItem
       mark={<AgentMark kind={engine.agent_kind} />}
       title={engine.name}
-      detail={ownJob?.running ? ownJob.text : engine.installed ? version : engine.tagline}
+      detail={ownJob?.running ? ownJob.line : engine.installed ? version : engine.tagline}
       open={openEngine === engine.id}
       onToggle={() => onOpenEngine(openEngine === engine.id ? null : engine.id)}
       action={
@@ -107,7 +102,11 @@ const EngineItem: React.FC<SettingsEnginesProps & { engine: NativeEngineStatus }
       }
     >
       <p className="modal-desc">{engine.tagline}</p>
-      {ownJob && !ownJob.running && <div className="set-message">{ownJob.text}</div>}
+      {ownJob && !ownJob.running && (
+        <div className={ownJob.error ? "error-banner" : "set-message"}>
+          {ownJob.error ?? ownJob.line}
+        </div>
+      )}
       {ownJob && logs.length > 0 && <pre className="pkg-log-box">{logs.join("\n")}</pre>}
 
       {usableKeys.length > 0 && (

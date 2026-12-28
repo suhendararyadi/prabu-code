@@ -7,6 +7,7 @@ use crate::handoff::{
 use crate::state::{
     engine_secret_keys, terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS,
 };
+use crate::undo;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -186,6 +187,7 @@ pub async fn close_interrupted_turns(state: &AppState) -> Result<usize> {
         if !matches!(session.status, SessionStatus::Working | SessionStatus::Blocked) {
             continue;
         }
+        undo::after_turn(state, &session).await;
         append_and_emit(
             state,
             &session.id,
@@ -310,6 +312,7 @@ pub async fn start_turn(
 
     // Gather history (excluding the trailing user message we are sending now).
     let raw_events = state.db.list_events(session_id.clone(), 40).await?;
+    let undone = undo::note_for_agent(&raw_events).filter(|_| !prompt.starts_with('/'));
     let mut history: Vec<HistoryTurn> = Vec::new();
     for ev in raw_events {
         match ev.payload {
@@ -334,6 +337,10 @@ pub async fn start_turn(
         history = history[history.len() - 20..].to_vec();
     }
 
+    let prompt = match undone {
+        Some(note) => format!("{note}\n\n{prompt}"),
+        None => prompt,
+    };
     let mut req = build_agent_request(&state, &session, &worktree, &project, prompt, history).await;
 
     let (turn_id, cancel_rx) = state.runs.begin_turn(&session_id);
@@ -557,6 +564,9 @@ pub async fn start_turn(
             });
         }
 
+        if !*cancel_rx.borrow() {
+            undo::before_turn(&state_done, &session).await;
+        }
         let run_res = match &agent_kind {
             _ if *cancel_rx.borrow() => Ok(()),
             k if k.is_acp() => {
@@ -759,6 +769,7 @@ pub async fn start_turn(
         if agent_kind.is_acp() {
             engine_options::keep_agent_changes(&state_done, &sid_done, &req).await;
         }
+        undo::after_turn(&state_done, &session).await;
         if state_done.runs.finish_turn(&sid_done, turn_id) {
             let _ = set_session_status(&state_done, &sid_done, status, Some(true)).await;
         }
@@ -1243,6 +1254,9 @@ pub async fn set_acp_option(
 }
 
 pub fn default_shell(prefix_dir: &Path) -> String {
+    if let Some(shell) = prabu_box::agent_shell(prefix_dir) {
+        return shell.to_string_lossy().to_string();
+    }
     for cand in [prefix_dir.join("bin/bash"), prefix_dir.join("bin/sh")] {
         if cand.exists() {
             return cand.to_string_lossy().to_string();
@@ -2214,6 +2228,7 @@ impl DaemonToolExecutor {
             }
             "prabu_git_diff" => {
                 let fp = args.get("file_path").and_then(Value::as_str);
+                git::require_repo(&wt_root)?;
                 let diff = git::unified_diff(&wt_root, fp)?;
                 Ok(diff)
             }
