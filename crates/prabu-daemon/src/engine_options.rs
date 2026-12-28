@@ -10,6 +10,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use prabu_agents::acp::AcpConfigOption;
+use prabu_agents::direct_models::list_direct_models;
 use prabu_agents::options::{
     acp_option_id, is_valid_option_value, list_claude_models, list_codex_models, EngineOptions,
     OptionChoice, OptionList,
@@ -241,12 +242,9 @@ async fn fetch_catalog(
             list_codex_models(&state.prefix_dir, &folder, &env).await?
         }
         kind if kind.is_acp() => return probe_new_acp_session(state, kind, provider, folder).await,
-        AgentKind::DirectLlm => OptionList::new(
-            "model",
-            "Model",
-            "",
-            vec![OptionChoice::new("", "Default", "Chosen by Prabu Code")],
-        ),
+        AgentKind::DirectLlm => {
+            list_direct_models(provider, &state.secrets_for_turn(kind).await).await?
+        }
         AgentKind::ZCodeCli => {
             return Ok(EngineOptions {
                 notice: "ZCode has no option for this. Choose its model in the Terminal tab.".into(),
@@ -255,9 +253,7 @@ async fn fetch_catalog(
         }
         _ => return Ok(EngineOptions::default()),
     };
-    let provider = (*kind == AgentKind::DirectLlm)
-        .then(|| static_list("provider", "Provider", provider, DIRECT_PROVIDERS));
-    Ok(EngineOptions { provider, model: Some(model), ..EngineOptions::default() })
+    Ok(EngineOptions { model: Some(model), ..EngineOptions::default() })
 }
 
 /// Opens an agent only to read its options, for a new chat with an engine not used before.
@@ -326,7 +322,7 @@ pub async fn for_new_chat(
     let last = last_choice(state, kind, &provider).await;
     let mut options = catalog(state, kind, &provider, folder, refresh).await;
     select(&mut options, kind, &last.model, &last.effort);
-    add_native_mode(state, &mut options, kind, None).await;
+    add_own_choices(state, &mut options, kind, &provider, None).await;
     options
 }
 
@@ -401,7 +397,7 @@ pub async fn for_session(state: &AppState, session: &Session, refresh: bool) -> 
             list.current = value;
         }
     }
-    add_native_mode(state, &mut options, kind, Some(session)).await;
+    add_own_choices(state, &mut options, kind, &session.provider, Some(session)).await;
     options
 }
 
@@ -411,13 +407,20 @@ fn select(options: &mut EngineOptions, kind: &AgentKind, model: &str, effort: &s
     options.select(if unset { &current } else { model }, effort);
 }
 
-async fn add_native_mode(
+/// Adds the choices that Prabu Code offers itself.
+async fn add_own_choices(
     state: &AppState,
     options: &mut EngineOptions,
     kind: &AgentKind,
+    provider: &str,
     session: Option<&Session>,
 ) {
     let modes = match kind {
+        AgentKind::DirectLlm => {
+            let list = static_list("provider", "Provider", provider, DIRECT_PROVIDERS);
+            options.provider = Some(list);
+            return;
+        }
         AgentKind::ClaudeBridge => CLAUDE_MODES,
         AgentKind::CodexCli => CODEX_MODES,
         _ => return,
@@ -923,6 +926,33 @@ for line in sys.stdin:
         assert_eq!(options["model"]["current"], "b");
         assert_eq!(options["effort"]["current"], "high");
         assert_eq!(app.ask(&chat, "hi").await, "used b/high/build");
+    }
+
+    #[tokio::test]
+    async fn direct_api_keeps_a_model_for_every_provider() {
+        let app = App::start().await;
+        let models = json!({ "models": [{ "name": "qwen3:8b" }] });
+        let ollama = axum::Router::new()
+            .route("/api/tags", axum::routing::get(|| async { axum::Json(models) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(listener, ollama).await });
+        app.state.secrets.write().await.insert("OLLAMA_HOST".into(), host);
+
+        let chat = app.new_chat("direct_llm", json!({})).await;
+        let options = app.options(&chat).await;
+        assert_eq!(options["provider"]["current"], "anthropic");
+        assert!(options["notice"].as_str().unwrap().contains("ANTHROPIC_API_KEY"));
+
+        let (_, options) = app.choose(&chat, "provider", "ollama").await;
+        assert_eq!(values(&options["model"]), ["", "qwen3:8b"]);
+        app.choose(&chat, "model", "qwen3:8b").await;
+        app.choose(&chat, "provider", "mock").await;
+        let (_, options) = app.choose(&chat, "provider", "ollama").await;
+        assert_eq!(options["model"]["current"], "qwen3:8b");
+
+        let next = app.new_chat("direct_llm", json!({})).await;
+        assert_eq!((next.provider.as_str(), next.model.as_str()), ("ollama", "qwen3:8b"));
     }
 
     #[tokio::test]

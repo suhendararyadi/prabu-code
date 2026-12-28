@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod claude_cli;
 pub mod codex_cli;
 pub mod direct_llm;
+pub mod direct_models;
 pub mod options;
 pub mod zcode_cli;
 
