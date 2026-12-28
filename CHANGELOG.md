@@ -6,7 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- **More Readable Text**: secondary and muted text has more contrast in the dark theme, and muted text in the light theme. All text colours now reach 4.5:1 on every background.
+
 ### Fixed
+- **Engine That Kept Stopping**: after four crashes in a row the app no longer started its engine again until it was closed completely. Now it keeps trying, at most five minutes apart, and at once when you open the app. The notification says why the engine stopped and has a button to try again.
+- **Browser Error at Start**: when the engine is not ready yet, the app shows a page of its own instead of the browser's "connection refused", and opens by itself as soon as the engine answers.
 - **Log Lines of AGY in Chat**: a line starting with "[acp] ERROR: logging before google.Init" appeared when AGY started, though nothing was wrong. Lines in which an agent only logs what it does are left out now. Warnings and errors still appear.
 
 ## [1.9.1] - 2026-12-28

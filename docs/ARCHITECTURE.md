@@ -50,6 +50,10 @@ ContextBoard                             prabu-ctl (MCP 9 tools)
 - **Running programs (`prabu-daemon/src/running.rs`, `prabu-core/src/processes.rs`)**: Read from `/proc` on request, nothing is registered beforehand, so programs that outlived their chat or a restart of the daemon are found too. Processes are grouped under what the daemon started, or else by terminal session. Ports come from copies of a program's sockets (`pidfd_getfd`), because Android does not let apps read `/proc/net`.
 - **Context Board**: Project-scoped Markdown files under `.prabu/context/{PLAN,DECISIONS,BOARD}.md`, guarded against path traversal.
 
+### Supervision and tests
+- **Supervision (`PrabuService.java`, `RestartPolicy.java`)**: The service starts the daemon again whenever it ends, with waits that grow from 1.5 seconds to five minutes. A run of a minute counts as healthy and starts over. From the fourth failure in a row the notification shows the exit code and the last line of output. Opening the app or tapping "Retry now" ends the wait. Until the daemon answers, `MainActivity` shows a waiting page.
+- **UI tests (`web/tests/`)**: `run.ts` gives each flow in `flows/` a daemon, project and home folder of its own, with a shell script in place of Claude Code. `page.tsx` mounts the real app in a simulated window (happy-dom) and the flow clicks through it. They run on the tablet itself too. Layout is not covered, because nothing is drawn.
+
 ### 3. Hybrid 2-Tier OTA System
 - **Tier 1 — Web Hot-OTA (`prabu-web-vX.Y.Z.tar.gz`)**:
   - `prabu-daemon` serves the SPA from writable `files/web/`.
