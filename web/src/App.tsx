@@ -230,6 +230,7 @@ export const App: React.FC = () => {
 
   const chatOverlayCloserRef = useRef<(() => boolean) | null>(null);
   const termOverlayCloserRef = useRef<(() => boolean) | null>(null);
+  const sidebarOverlayCloserRef = useRef<(() => boolean) | null>(null);
   const swipeStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
   const activeProjectIdRef = useRef<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
@@ -240,6 +241,10 @@ export const App: React.FC = () => {
 
   const registerChatOverlayCloser = useCallback((fn: (() => boolean) | null) => {
     chatOverlayCloserRef.current = fn;
+  }, []);
+
+  const registerSidebarOverlayCloser = useCallback((fn: (() => boolean) | null) => {
+    sidebarOverlayCloserRef.current = fn;
   }, []);
 
   const registerTermOverlayCloser = useCallback((fn: (() => boolean) | null) => {
@@ -301,8 +306,9 @@ export const App: React.FC = () => {
     if (meta) {
       meta.setAttribute("content", resolvedTheme === "light" ? "#FFFFFF" : "#111112");
     }
+    // The colour of the system bars also depends on whether the layout is compact.
     syncHostTheme(resolvedTheme);
-  }, [themePref, resolvedTheme]);
+  }, [themePref, resolvedTheme, isCompact]);
 
   // Auto-select first installed engine for quick chat until user explicitly chooses one.
   useEffect(() => {
@@ -341,6 +347,7 @@ export const App: React.FC = () => {
         setSessionMenuOpen(false);
         return true;
       }
+      if (sidebarOverlayCloserRef.current?.()) return true;
       if (chatOverlayCloserRef.current?.()) return true;
       if (termOverlayCloserRef.current?.()) return true;
       if (showSettings) {
@@ -1454,6 +1461,7 @@ export const App: React.FC = () => {
           }}
           onResolveApproval={handleResolveApproval}
           onOpenSettings={() => openSettings("engines")}
+          onRegisterOverlayCloser={registerSidebarOverlayCloser}
           hasUpdate={!!(otaCheck?.web_update_available || otaCheck?.app_update_available)}
         />
       </div>

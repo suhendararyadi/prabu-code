@@ -424,8 +424,13 @@ public class MainActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             Window w = getWindow();
-            w.setStatusBarColor(Color.parseColor(isLight ? "#FFFFFF" : "#111112"));
-            w.setNavigationBarColor(Color.parseColor(isLight ? "#FFFFFF" : "#111112"));
+            // Wide screens show the panels on a grey background (--bg-shell), up to the edges.
+            boolean isWide = getResources().getConfiguration().screenWidthDp >= 960;
+            int barColor = Color.parseColor(isWide
+                    ? (isLight ? "#F1F1F4" : "#18181A")
+                    : (isLight ? "#FFFFFF" : "#111112"));
+            w.setStatusBarColor(barColor);
+            w.setNavigationBarColor(barColor);
             View decor = w.getDecorView();
             int flags = decor.getSystemUiVisibility();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { Check, ChevronRight } from "lucide-react";
 import { BottomSheet } from "./BottomSheet";
 
 const GAP = 8;
@@ -14,7 +15,7 @@ interface PopoverProps {
   children: React.ReactNode;
 }
 
-/** A menu right above its button, or a bottom sheet on a narrow screen. */
+/** A menu next to its button, or a bottom sheet on a narrow screen. */
 export const Popover: React.FC<PopoverProps> = ({
   open,
   title,
@@ -32,11 +33,16 @@ export const Popover: React.FC<PopoverProps> = ({
       setNarrow(window.matchMedia(NARROW).matches);
       const rect = anchor.current?.getBoundingClientRect();
       if (!rect) return;
+      const below = window.innerHeight - rect.bottom;
+      const side =
+        rect.top >= below
+          ? { bottom: window.innerHeight - rect.top + GAP }
+          : { top: rect.bottom + GAP };
       setPlace({
         width,
         left: Math.max(GAP, Math.min(rect.left, window.innerWidth - width - GAP)),
-        bottom: window.innerHeight - rect.top + GAP,
-        maxHeight: Math.max(160, rect.top - GAP * 2),
+        maxHeight: Math.max(160, Math.max(rect.top, below) - GAP * 2),
+        ...side,
       });
     };
     update();
@@ -76,3 +82,28 @@ export const Popover: React.FC<PopoverProps> = ({
     document.body
   );
 };
+
+export const MenuRow: React.FC<{
+  name: string;
+  description?: string;
+  selected?: boolean;
+  /** Opens another page that shows `value` now. */
+  value?: string;
+  opens?: boolean;
+  onClick: () => void;
+}> = ({ name, description, selected, value, opens, onClick }) => (
+  <button
+    type="button"
+    className={`menu-row ${selected ? "selected" : ""}`}
+    aria-current={selected || undefined}
+    onClick={onClick}
+  >
+    <span className="menu-row-text">
+      <span className="menu-row-name">{name}</span>
+      {description && <span className="menu-row-desc">{description}</span>}
+    </span>
+    {value && <span className="menu-row-value">{value}</span>}
+    {opens && <ChevronRight size={16} className="menu-row-icon" />}
+    {selected && <Check size={16} className="menu-row-icon" />}
+  </button>
+);

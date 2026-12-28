@@ -1,20 +1,24 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
   FolderGit2,
+  GitBranch,
+  ListFilter,
   Moon,
   PanelLeft,
   Plus,
+  Search,
   Settings,
   SlidersHorizontal,
   SquarePen,
   Sun,
+  TerminalSquare,
   Trash2,
   X,
 } from "lucide-react";
 import {
-  agentLabel,
+  AgentKind,
   ApprovalItem,
   Project,
   ResolvedTheme,
@@ -22,6 +26,9 @@ import {
   SessionStatus,
   Worktree,
 } from "../api/client";
+import { engineSpecForKind, shortAgentName } from "../api/engines";
+import { chatRows, ChatFilter, shortTime } from "./chatList";
+import { MenuRow, Popover } from "./Popover";
 
 interface SidebarProps {
   projects: Project[];
@@ -43,6 +50,7 @@ interface SidebarProps {
   onResolveApproval: (id: string, approved: boolean) => void;
   onOpenSettings: () => void;
   hasUpdate?: boolean;
+  onRegisterOverlayCloser: (fn: (() => boolean) | null) => void;
 }
 
 const STATUS_LABEL: Record<SessionStatus, string> = {
@@ -53,42 +61,15 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
   error: "Error",
 };
 
-function compactAgentName(kind: Session["agent_kind"]): string {
-  switch (kind) {
-    case "claude_bridge":
-      return "Claude";
-    case "open_code_acp":
-      return "OpenCode";
-    case "agy_cli":
-      return "AGY";
-    case "codex_cli":
-      return "Codex";
-    case "kilo_cli":
-      return "Kilo";
-    case "qwen_cli":
-      return "Qwen";
-    case "kimi_cli":
-      return "Kimi";
-    case "minimax_cli":
-      return "MiniMax";
-    case "deepseek_cli":
-      return "DeepSeek";
-    case "openclaw_cli":
-      return "OpenClaw";
-    case "hermes_cli":
-      return "Hermes";
-    case "zcode_cli":
-      return "ZCode";
-    case "direct_llm":
-      return "Direct API";
-    case "pty_terminal":
-      return "Terminal";
-    case "generic_acp":
-      return "ACP";
-    default:
-      return agentLabel(kind);
-  }
-}
+const AgentMark: React.FC<{ kind: AgentKind }> = ({ kind }) => (
+  <span className="agent-mark" title={shortAgentName(kind)} aria-label={shortAgentName(kind)}>
+    {kind === "pty_terminal" ? (
+      <TerminalSquare size={13} />
+    ) : (
+      engineSpecForKind(kind)?.mark ?? (kind === "direct_llm" ? "Api" : "Acp")
+    )}
+  </span>
+);
 
 export const Sidebar: React.FC<SidebarProps> = ({
   projects,
@@ -110,6 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onResolveApproval,
   onOpenSettings,
   hasUpdate,
+  onRegisterOverlayCloser,
 }) => {
   const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
   const [confirmDeleteSessId, setConfirmDeleteSessId] = useState<string | null>(null);
@@ -120,43 +102,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return m;
   }, [worktrees]);
 
-  // Defensive deduplication by session ID to guarantee zero duplicate cards.
-  const uniqueSessions = useMemo(() => {
-    const seen = new Map<string, Session>();
-    for (const s of sessions) {
-      const existing = seen.get(s.id);
-      if (!existing || s.updated_at >= existing.updated_at) {
-        seen.set(s.id, s);
-      }
-    }
-    return Array.from(seen.values());
-  }, [sessions]);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<ChatFilter>("all");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setSearch("");
+    setFilter("all");
+  }, [activeProjectId]);
 
-  const orderedTree = useMemo(() => {
-    const byId = new Set(uniqueSessions.map((s) => s.id));
-    const childrenMap = new Map<string, Session[]>();
-    const roots: Session[] = [];
+  // Lets the Android Back button close the filter menu first.
+  useEffect(() => {
+    onRegisterOverlayCloser(() => {
+      setFilterOpen(false);
+      return filterOpen;
+    });
+    return () => onRegisterOverlayCloser(null);
+  }, [filterOpen, onRegisterOverlayCloser]);
 
-    for (const s of uniqueSessions) {
-      if (s.parent_session_id && byId.has(s.parent_session_id)) {
-        const arr = childrenMap.get(s.parent_session_id) || [];
-        arr.push(s);
-        childrenMap.set(s.parent_session_id, arr);
-      } else {
-        roots.push(s);
-      }
-    }
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
-    const result: Array<{ session: Session; depth: number }> = [];
-    const visit = (node: Session, depth: number) => {
-      result.push({ session: node, depth });
-      const kids = childrenMap.get(node.id) || [];
-      kids.sort((a, b) => a.created_at.localeCompare(b.created_at));
-      for (const k of kids) visit(k, Math.min(depth + 1, 3));
-    };
-    roots.forEach((r) => visit(r, 0));
-    return result;
-  }, [uniqueSessions]);
+  const agents = [...new Set(sessions.map((s) => s.agent_kind))];
+  const rows = useMemo(
+    () => chatRows(sessions, filter, search, (s) => worktreeMap.get(s.worktree_id)?.branch ?? ""),
+    [sessions, filter, search, worktreeMap]
+  );
+  const filterRow = (value: ChatFilter, name: string) => (
+    <MenuRow
+      key={value}
+      name={name}
+      selected={filter === value}
+      onClick={() => {
+        setFilter(value);
+        setFilterOpen(false);
+      }}
+    />
+  );
 
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
@@ -289,52 +274,96 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Calm Chat List */}
       <div className="sidebar-section sidebar-sessions">
-        <div className="section-head">
-          <span>Chats</span>
-          {uniqueSessions.length > 0 && (
-            <span className="section-count">{uniqueSessions.length}</span>
-          )}
+        <div className="chat-tools">
+          <label className="chat-search">
+            <Search size={15} />
+            <input
+              value={search}
+              placeholder="Search chats"
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <button type="button" onClick={() => setSearch("")} aria-label="Clear search">
+                <X size={14} />
+              </button>
+            )}
+          </label>
+          <button
+            ref={filterRef}
+            type="button"
+            className={`icon-btn ${filter !== "all" ? "active" : ""}`}
+            onClick={() => setFilterOpen(true)}
+            title="Filter chats"
+            aria-label="Filter chats"
+            aria-haspopup="dialog"
+            aria-expanded={filterOpen}
+          >
+            <ListFilter size={17} />
+          </button>
+          <Popover
+            open={filterOpen}
+            title="Filter chats"
+            anchor={filterRef}
+            width={220}
+            onClose={() => setFilterOpen(false)}
+          >
+            {filterRow("all", "All chats")}
+            {filterRow("active", "Working")}
+            {filterRow("unread", "Unread")}
+            {agents.length > 0 && <div className="menu-divider" />}
+            {agents.map((kind) => filterRow(kind, shortAgentName(kind)))}
+          </Popover>
         </div>
 
         <div className="session-list">
-          {orderedTree.length === 0 ? (
+          {rows.length === 0 ? (
             <div className="muted-empty">
-              {activeProjectId ? "Start a conversation to see it here." : "Open a workspace first."}
+              {!activeProjectId
+                ? "Open a workspace first."
+                : sessions.length === 0
+                ? "Start a conversation to see it here."
+                : "No chats found."}
             </div>
           ) : (
-            orderedTree.map(({ session, depth }) => {
+            rows.map(({ session, depth }) => {
               const wt = worktreeMap.get(session.worktree_id);
               const isActive = session.id === activeSessionId;
               const isConfirming = confirmDeleteSessId === session.id;
-              const metaParts = [compactAgentName(session.agent_kind)];
-              if (wt && !wt.is_main) metaParts.push(wt.branch);
-              else if (session.handoff_from_session_id) metaParts.push("handoff");
+              const isUnread = session.unread && !isActive;
+              const showsStatus = ["working", "blocked", "error"].includes(session.status);
 
               return (
                 <div
                   key={session.id}
-                  className={`session-row ${isActive ? "active" : ""} ${depth > 0 ? "is-child" : ""}`}
-                  style={depth > 0 ? { marginLeft: `${depth * 14}px` } : undefined}
+                  className={`session-row ${isActive ? "active" : ""} ${isUnread ? "unread" : ""} ${
+                    isConfirming ? "confirming" : ""
+                  }`}
+                  style={depth > 0 ? { paddingLeft: `${10 + depth * 16}px` } : undefined}
                   onClick={() => onSelectSession(session.id)}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") onSelectSession(session.id);
                   }}
                 >
-                  <div className="session-row-main">
-                    <div className="session-row-top">
-                      <span
-                        className={`status-dot status-${session.status}`}
-                        title={STATUS_LABEL[session.status]}
-                      />
-                      <span className="session-title">{session.title}</span>
-                      {session.unread && !isActive && <span className="unread-dot" aria-label="Unread" />}
-                    </div>
-                    <div className="session-row-sub truncate">{metaParts.join(" · ")}</div>
-                  </div>
+                  <AgentMark kind={session.agent_kind} />
+                  <span className="session-title">{session.title}</span>
+                  {wt && !wt.is_main && (
+                    <span className="session-branch" title={wt.branch} aria-label={`Branch ${wt.branch}`}>
+                      <GitBranch size={13} />
+                    </span>
+                  )}
+                  {showsStatus && (
+                    <span
+                      className={`status-dot status-${session.status}`}
+                      title={STATUS_LABEL[session.status]}
+                      aria-label={STATUS_LABEL[session.status]}
+                    />
+                  )}
+                  {isUnread && !showsStatus && <span className="unread-dot" aria-label="Unread" />}
+                  <span className="session-time">{shortTime(session.updated_at, now)}</span>
                   <button
                     type="button"
                     className={`session-del-btn ${isConfirming ? "confirm" : ""}`}
