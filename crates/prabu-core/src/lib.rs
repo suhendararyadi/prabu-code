@@ -89,6 +89,7 @@ mod tests {
                 parent.id.clone(),
                 CanonicalEventKind::UserMessage {
                     text: "Plan auth".into(),
+                    terminal: false,
                 },
             )
             .await
@@ -347,15 +348,15 @@ mod tests {
         db.insert_session(sess).await.unwrap();
 
         let e1 = db
-            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "one".into() })
+            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "one".into(), terminal: false })
             .await
             .unwrap();
         let e2 = db
-            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "two".into() })
+            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "two".into(), terminal: false })
             .await
             .unwrap();
         let e3 = db
-            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "three".into() })
+            .append_event("s-seq".into(), CanonicalEventKind::UserMessage { text: "three".into(), terminal: false })
             .await
             .unwrap();
 

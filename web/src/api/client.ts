@@ -59,7 +59,7 @@ export interface Session {
 }
 
 export type CanonicalEventKind =
-  | { type: "user_message"; text: string }
+  | { type: "user_message"; text: string; terminal?: boolean }
   | { type: "assistant_message"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool_call"; call_id: string; tool_name: string; args: Record<string, unknown> }
@@ -398,6 +398,11 @@ export interface AttachmentInfo {
   url: string;
   mime_type: string;
   size: number;
+}
+
+/** Where the page can load an attached image from, given its path on the device. */
+export function attachmentUrl(path: string): string {
+  return `/api/attachments/${encodeURIComponent(path.split("/").pop() ?? "")}`;
 }
 
 export interface PreviewServer {

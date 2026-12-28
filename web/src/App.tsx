@@ -567,12 +567,23 @@ export const App: React.FC = () => {
         if (!cancelled) setEvents(evs);
       })
       .catch(() => {});
-    api.markRead(activeSessionId).catch(() => {});
 
     return () => {
       cancelled = true;
     };
   }, [activeSessionId]);
+
+  // The open chat is read as soon as it can be seen, also when its turn ends later.
+  const activeUnread = activeSession?.unread ?? false;
+  useEffect(() => {
+    if (!activeSessionId || !activeUnread) return;
+    const markRead = () => {
+      if (document.visibilityState === "visible") api.markRead(activeSessionId).catch(() => {});
+    };
+    markRead();
+    document.addEventListener("visibilitychange", markRead);
+    return () => document.removeEventListener("visibilitychange", markRead);
+  }, [activeSessionId, activeUnread]);
 
   // Keep latest IDs/callbacks in refs so the global event WebSocket never reconnects on session switches.
   useEffect(() => {
@@ -1336,16 +1347,18 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSendPrompt = async (prompt: string, contextFrom?: string) => {
-    if (!activeSessionId) return;
+  const handleSendPrompt = async (prompt: string, contextFrom?: string): Promise<boolean> => {
+    if (!activeSessionId) return false;
     setStreamBuffers((prev) => ({
       ...prev,
       [activeSessionId]: { text: "", thinking: "" },
     }));
     try {
       await api.sendTurn(activeSessionId, prompt, contextFrom);
+      return true;
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : "Failed to send message");
+      return false;
     }
   };
 

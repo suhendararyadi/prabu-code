@@ -242,6 +242,9 @@ pub struct Session {
 pub enum CanonicalEventKind {
     UserMessage {
         text: String,
+        /// Typed in the agent's terminal instead of in chat.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        terminal: bool,
     },
     AssistantMessage {
         text: String,

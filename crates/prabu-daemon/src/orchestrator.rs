@@ -250,6 +250,7 @@ pub async fn start_turn(
             &session_id,
             CanonicalEventKind::UserMessage {
                 text: prompt.clone(),
+                terminal: false,
             },
         )
         .await?;
@@ -288,7 +289,7 @@ pub async fn start_turn(
     let mut history: Vec<HistoryTurn> = Vec::new();
     for ev in raw_events {
         match ev.payload {
-            CanonicalEventKind::UserMessage { text } => history.push(HistoryTurn {
+            CanonicalEventKind::UserMessage { text, .. } => history.push(HistoryTurn {
                 role: "user".into(),
                 text,
             }),
@@ -1474,6 +1475,7 @@ pub async fn start_turn_with_context(
         &session_id,
         CanonicalEventKind::UserMessage {
             text: prompt.clone(),
+            terminal: false,
         },
     )
     .await?;

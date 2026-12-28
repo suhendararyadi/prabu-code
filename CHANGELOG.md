@@ -4,6 +4,24 @@ All notable changes to **Prabu Code** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Copy, Edit and Send Again**: every message you sent can be copied, or put back in the composer to edit and send as a new message. The last one can be sent again with one tap. What you were writing comes back afterwards.
+- **Images in Messages**: attached images are shown as pictures instead of file paths. Tap one to make it larger.
+- **Send While an Agent Works**: a send button appears next to Stop as soon as you type.
+- **Messages From the Terminal** are marked in the chat. Messages copied from the terminal before this version have no mark.
+
+### Changed
+- **Calmer Activity**: everything an agent does between two messages is one line, such as "Read 2 files, ran 1 command", which opens to show each step.
+- **Roomier Composer**: larger text, with attachments and tools under +, model and mode next to it, and voice and send on the right.
+- **Clearer Pickers**: the default model is no longer listed twice, and an agent's "Default" mode is called "Default mode".
+- Long messages you sent are shortened until you open them.
+
+### Fixed
+- **Unread Dot on the Open Chat**: the chat you are looking at no longer stays marked as unread.
+- **Lost Messages**: a message that could not be sent is put back in the composer.
+
 ## [1.4.0] - 2026-12-28
 
 ### Added
