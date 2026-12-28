@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Update Banner Came Late**: the app looked for updates at most once an hour, and only when you returned to it. It now looks every ten minutes while it is open. Closing the banner hides that update only, not the next one.
+
 ## [1.5.1] - 2026-12-28
 
 ### Security
