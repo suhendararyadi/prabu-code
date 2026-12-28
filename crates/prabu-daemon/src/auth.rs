@@ -1,11 +1,15 @@
 use anyhow::{Context, Result};
 use axum::http::{header, HeaderMap, Method};
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-pub const COOKIE_NAME: &str = "prabu_session";
+/// Opens saved images, which the page loads through `<img>` and so without a token header.
+/// Browsers send cookies to every port of a host, so any local dev server may see this one.
+const IMAGE_COOKIE: &str = "prabu_images";
+const IMAGE_PATH: &str = "/api/attachments";
 
 #[derive(Clone)]
 pub struct AuthState {
@@ -88,18 +92,6 @@ impl AuthState {
                 }
             }
         }
-        if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-            for part in cookie_hdr.split(';') {
-                if let Some((k, v)) = part.trim().split_once('=') {
-                    if k.trim() == COOKIE_NAME {
-                        let t = v.trim();
-                        if !t.is_empty() {
-                            return Some(t.to_string());
-                        }
-                    }
-                }
-            }
-        }
         if let Some(qt) = query_token.filter(|s| !s.trim().is_empty()) {
             return Some(qt.trim().to_string());
         }
@@ -147,11 +139,29 @@ impl AuthState {
             || self.bind_host == "0.0.0.0"
     }
 
-    pub fn cookie_header(&self) -> String {
+    pub fn image_cookie_header(&self) -> String {
         format!(
-            "{COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict",
-            self.token
+            "{IMAGE_COOKIE}={}; Path={IMAGE_PATH}; HttpOnly; SameSite=Strict",
+            self.image_key()
         )
+    }
+
+    pub fn may_load_images(&self, headers: &HeaderMap) -> bool {
+        let key = self.image_key();
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|cookies| cookies.split(';'))
+            .filter_map(|cookie| cookie.trim().split_once('='))
+            .any(|(name, value)| {
+                name == IMAGE_COOKIE && constant_time_eq(value.as_bytes(), key.as_bytes())
+            })
+    }
+
+    /// Stays the same across restarts, so an open page keeps its images.
+    fn image_key(&self) -> String {
+        hex::encode(Sha256::digest(format!("prabu-images:{}", self.token)))
     }
 }
 

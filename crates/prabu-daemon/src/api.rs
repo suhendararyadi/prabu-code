@@ -5,13 +5,12 @@ use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
 use crate::state::{terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS};
-use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path as AxumPath, Query, Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
@@ -37,6 +36,7 @@ struct TokenQuery {
     path: Option<String>,
     q: Option<String>,
     since_seq: Option<i64>,
+    before_seq: Option<i64>,
     messages_only: Option<bool>,
     max_tool_chars: Option<usize>,
 }
@@ -130,9 +130,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/attachments/:name", get(get_attachment_handler))
         // Embedded Live Preview & Design Mode proxy
         .route("/api/preview/servers", get(list_preview_servers_handler))
-        .route("/api/preview/proxy/:port", any(preview_proxy_root_handler))
-        .route("/api/preview/proxy/:port/", any(preview_proxy_root_handler))
-        .route("/api/preview/proxy/:port/*rest", any(preview_proxy_path_handler))
+        .route("/api/preview/open", post(open_preview_handler))
         // Sessions & Multi-Agent Orchestration
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/wait", post(wait_sessions))
@@ -235,8 +233,12 @@ async fn exchange_auth_cookie(
         return err_resp(StatusCode::UNAUTHORIZED, "invalid token");
     }
     let mut resp = Json(json!({ "ok": true })).into_response();
-    if let Ok(hv) = state.auth.cookie_header().parse() {
-        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    // Versions before 1.5.1 kept the host token itself in a cookie.
+    const EXPIRE_OLD_COOKIE: &str = "prabu_session=; Path=/; Max-Age=0";
+    for cookie in [&state.auth.image_cookie_header(), EXPIRE_OLD_COOKIE] {
+        if let Ok(value) = cookie.parse() {
+            resp.headers_mut().append(header::SET_COOKIE, value);
+        }
     }
     resp
 }
@@ -278,6 +280,7 @@ async fn get_info(
         "engines": prabu_box::inspect_all_native_engines(&state.prefix_dir),
         "max_workers": max_workers,
         "secrets": state.secrets_status().await,
+        "recovery_notice": state.db.recovery_notice,
     }))
     .into_response()
 }
@@ -1022,8 +1025,11 @@ async fn get_attachment_handler(
     Query(q): Query<TokenQuery>,
     AxumPath(name): AxumPath<String>,
 ) -> Response {
-    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
-        return r;
+    let by_cookie = state.auth.verify_host_and_origin(&headers) && state.auth.may_load_images(&headers);
+    if !by_cookie {
+        if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+            return r;
+        }
     }
     if !is_safe_attachment_name(&name) {
         return err_resp(StatusCode::BAD_REQUEST, "invalid attachment filename");
@@ -1062,49 +1068,31 @@ async fn list_preview_servers_handler(
             snaps.push((info.id, txt));
         }
     }
-    Json(crate::preview::discover_local_servers(daemon_port, &snaps)).into_response()
+    let own_ports = state.previews.ports().await;
+    let mut servers = crate::preview::discover_local_servers(daemon_port, &snaps);
+    servers.retain(|s| !own_ports.contains(&s.port));
+    Json(servers).into_response()
 }
 
-async fn preview_proxy_root_handler(
+#[derive(Deserialize)]
+struct OpenPreviewBody {
+    port: u16,
+}
+
+async fn open_preview_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
-    AxumPath(port): AxumPath<u16>,
-    method: Method,
-    uri: Uri,
-    body: Bytes,
+    Json(body): Json<OpenPreviewBody>,
 ) -> Response {
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
     let daemon_port = crate::preview::parse_daemon_port(&state.daemon_url);
-    crate::preview::proxy_preview_request(port, daemon_port, "", uri.query(), method, &headers, body)
-        .await
-}
-
-async fn preview_proxy_path_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
-    AxumPath((port, rest)): AxumPath<(u16, String)>,
-    method: Method,
-    uri: Uri,
-    body: Bytes,
-) -> Response {
-    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
-        return r;
+    match state.previews.open(body.port, daemon_port).await {
+        Ok(port) => Json(json!({ "port": port })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
-    let daemon_port = crate::preview::parse_daemon_port(&state.daemon_url);
-    crate::preview::proxy_preview_request(
-        port,
-        daemon_port,
-        &rest,
-        uri.query(),
-        method,
-        &headers,
-        body,
-    )
-    .await
 }
 
 async fn git_merge(
@@ -1406,6 +1394,8 @@ async fn list_events(
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let res = if let Some(since_seq) = q.since_seq {
         state.db.list_events_since(id, since_seq, limit).await
+    } else if let Some(before_seq) = q.before_seq {
+        state.db.list_events_before(id, before_seq, limit).await
     } else if q.messages_only.is_some() || q.max_tool_chars.is_some() {
         orchestrator::read_session_for_agent(
             &state,
@@ -3160,7 +3150,13 @@ async fn handle_ws_events(socket: WebSocket, state: AppState) {
                             }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    // The page was too slow, for example in the background, and missed some.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let resync = json!({ "type": "resync" }).to_string();
+                        if sender.send(Message::Text(resync)).await.is_err() {
+                            break;
+                        }
+                    }
                     Err(_) => break,
                 }
             }

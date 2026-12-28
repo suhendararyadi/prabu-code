@@ -6,7 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Security
+- **Preview Kept Apart From the App**: a page shown in Preview ran with the app's own address, so any script on it could read the daemon token and use every feature. Each previewed server now gets a port of its own, which the browser treats as another site. Pages can only send an element to the chat while Design Mode is on.
+- **Token No Longer in a Cookie**: browsers send cookies to every port, so local dev servers received the daemon token. The cookie now only opens images attached to chats, and the token itself is no longer accepted from cookies.
+- **Android Bridge Key**: previewed pages could ask the app for the key to its Android functions, such as replacing a saved API key. The key now goes to the app's own page only. Links to other local ports open in the browser instead of replacing the app.
+
+### Added
+- **Earlier Messages**: a chat showed only its latest 250 events, with no way to reach the rest. Older messages now load when you scroll up.
+- **Database Backups**: the chat database is copied once a day, and before its structure changes. The last three daily copies are kept in `backups` next to it, so a deleted chat stays in them for up to three days of use. A damaged database is replaced by the newest copy, and the app says so.
+- **Error Screen**: an error in one part of the app no longer blanks the whole screen. The part that failed offers to reload or copy the details, and the rest keeps working.
+
 ### Fixed
+- **Chats Stuck on "Working"**: when the app was closed or updated during a turn, the chat stayed on "working" for good and a stuck worker kept its slot. Such turns are now closed with a note when the app starts, and their open permission requests are rejected.
+- **Messages Missing After a Pause**: a page that fell behind, for example in the background, silently skipped messages, and loaded at most 250 missed ones. It now loads everything it missed.
+- **Preview of Real Apps**: pages keep their own paths, cookies, redirects and downloads, so signing in works in Preview and requests to `/api` reach the previewed app instead of Prabu Code.
 - **Buttons That Stayed Lit**: on a touch screen a button kept its highlight after you tapped it, so a closed panel looked open.
 - **Readable Commands**: a command an agent ran is shown with the agent's own description when there is one, and opens as plain text instead of JSON.
 - **Names of Tools**: web searches, web pages, MCP tools and AGY's tools are named for what they do, instead of "Searched files" or the whole command.
