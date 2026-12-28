@@ -1,14 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle,
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
   Check,
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  Copy,
   FileCode2,
   FolderGit2,
   GitFork,
@@ -17,13 +13,13 @@ import {
   Loader2,
   MessageSquareShare,
   Mic,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
   Square,
   Terminal,
-  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -31,7 +27,7 @@ import {
   agentLabel,
   api,
   ApprovalItem,
-  AttachmentInfo,
+  attachmentUrl,
   CanonicalEvent,
   FileEntry,
   NativeEngineStatus,
@@ -42,7 +38,11 @@ import { engineSpecForKind, isAcpAgentKind, NATIVE_ENGINE_SPECS } from "../api/e
 import { BottomSheet, SheetOptionRow } from "./BottomSheet";
 import { useEngineOptions } from "./engineOptions";
 import { ModelPicker, ModePicker } from "./ModelPicker";
-import { DiffLines, isDiffText, MarkdownBody, stripAnsi } from "./MarkdownBody";
+import { Activity } from "./Activity";
+import { chatEntries, joinMessage, splitMessage, summarizeActivity } from "./chatEntries";
+import { AssistantMessage, UserMessage } from "./ChatMessage";
+import { MarkdownBody } from "./MarkdownBody";
+import { Popover } from "./Popover";
 
 interface SlashCommandItem {
   cmd: string;
@@ -104,7 +104,8 @@ interface ChatPaneProps {
   engines?: NativeEngineStatus[];
   onOpenClaudeSettings: () => void;
   onComposerDraftChange: (val: string) => void;
-  onSendPrompt: (text: string, contextFrom?: string) => void;
+  /** Resolves to false when the message could not be sent. */
+  onSendPrompt: (text: string, contextFrom?: string) => Promise<boolean>;
   contextSources: Session[];
   suggestedContext: Session | null;
   onCancelTurn: () => void;
@@ -124,337 +125,6 @@ function shortQuickName(kind: AgentKind): string {
   if (spec) return spec.shortLabel;
   if (kind === "direct_llm") return "Direct";
   return agentLabel(kind);
-}
-
-function isGenericToolLabel(label: string): boolean {
-  const low = (label || "").trim().toLowerCase();
-  return (
-    !low ||
-    low === "tool" ||
-    low === "execute" ||
-    low === "read" ||
-    low === "edit" ||
-    low === "other" ||
-    low === "search" ||
-    low === "think" ||
-    low === "fetch" ||
-    low === "acp_tool"
-  );
-}
-
-function summarizeToolArgs(args: Record<string, unknown>): string {
-  const raw =
-    args.file_path ??
-    args.path ??
-    args.command ??
-    args.query ??
-    args.pattern ??
-    args.url ??
-    args.title ??
-    args.goal ??
-    "";
-  if (typeof raw === "string" && raw.trim()) {
-    const s = raw.trim().replace(/\s+/g, " ");
-    return s.length > 56 ? `${s.slice(0, 54)}…` : s;
-  }
-  if (Array.isArray(args.locations) && args.locations.length > 0) {
-    const first = args.locations[0];
-    if (first && typeof first === "object" && "path" in first && typeof first.path === "string") {
-      const p = first.path.trim();
-      return p.length > 56 ? `${p.slice(0, 54)}…` : p;
-    }
-  }
-  return "";
-}
-
-function formatToolInputPreview(args: Record<string, unknown>): string {
-  const keys = Object.keys(args || {});
-  if (keys.length === 0) return "";
-  if (keys.length === 1 && keys[0] === "command" && typeof args.command === "string") {
-    return args.command;
-  }
-  return JSON.stringify(args, null, 2);
-}
-
-function basenameLike(raw: string): string {
-  const clean = raw.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!clean.includes("/")) return clean;
-  const parts = clean.split("/").filter(Boolean);
-  return parts[parts.length - 1] || clean;
-}
-
-type ToolCategory = "read" | "edit" | "cmd" | "search" | "other";
-
-function humanizeTool(step: ToolTimelineItem): {
-  verb: string;
-  activeVerb: string;
-  target: string;
-  category: ToolCategory;
-} {
-  const name = (step.toolName || "").trim();
-  const low = name.toLowerCase();
-  const rawHint = summarizeToolArgs(step.args || {});
-
-  let verb = name.replace(/[_-]+/g, " ").trim() || "Action";
-  let activeVerb = verb;
-  let category: ToolCategory = "other";
-
-  if (
-    low.includes("read_file") ||
-    low === "read" ||
-    low.includes("view_file") ||
-    low.includes("cat_file")
-  ) {
-    verb = "Read file";
-    activeVerb = "Reading file";
-    category = "read";
-  } else if (
-    low.includes("edit") ||
-    low.includes("write") ||
-    low.includes("patch") ||
-    low.includes("str_replace") ||
-    low.includes("create_file") ||
-    low.includes("replace_file")
-  ) {
-    verb = "Edited file";
-    activeVerb = "Editing file";
-    category = "edit";
-  } else if (
-    low.includes("bash") ||
-    low.includes("shell") ||
-    low.includes("execute") ||
-    low.includes("run_command") ||
-    low === "exec" ||
-    low === "command"
-  ) {
-    verb = "Ran command";
-    activeVerb = "Running command";
-    category = "cmd";
-  } else if (
-    low.includes("grep") ||
-    low.includes("glob") ||
-    low.includes("search") ||
-    low.includes("find") ||
-    low.includes("list_files") ||
-    low === "rg" ||
-    low === "ls"
-  ) {
-    verb = "Searched files";
-    activeVerb = "Searching files";
-    category = "search";
-  } else if (
-    low.startsWith("prabu_") ||
-    low.includes("handoff") ||
-    low.includes("spawn") ||
-    low.includes("board")
-  ) {
-    verb = "Workspace action";
-    activeVerb = "Updating workspace";
-    category = "other";
-  } else if (verb.length > 0) {
-    verb = verb.charAt(0).toUpperCase() + verb.slice(1);
-    activeVerb = verb;
-  }
-
-  let target = rawHint;
-  if ((category === "read" || category === "edit") && rawHint) {
-    target = basenameLike(rawHint);
-  } else if (category === "cmd" && rawHint.length > 44) {
-    target = `${rawHint.slice(0, 42)}…`;
-  }
-
-  return { verb, activeVerb, target, category };
-}
-
-interface ToolTimelineItem {
-  kind: "tool_step";
-  id: string;
-  callId: string;
-  toolName: string;
-  args: Record<string, unknown>;
-  output: string;
-  isError: boolean;
-  hasCall: boolean;
-  hasResult: boolean;
-}
-
-type RenderEntry =
-  | { kind: "event"; event: CanonicalEvent }
-  | { kind: "assistant_group"; id: string; text: string }
-  | { kind: "thinking_group"; id: string; text: string }
-  | ToolTimelineItem;
-
-type GroupedRenderEntry =
-  | { kind: "event"; event: CanonicalEvent }
-  | { kind: "assistant_group"; id: string; text: string }
-  | { kind: "thinking_group"; id: string; text: string }
-  | { kind: "tool_group"; id: string; steps: ToolTimelineItem[] };
-
-function coalesceEvents(events: CanonicalEvent[]): RenderEntry[] {
-  const out: RenderEntry[] = [];
-  const toolByCallId = new Map<string, ToolTimelineItem>();
-
-  for (const ev of events) {
-    if (ev.payload.type === "assistant_message") {
-      const prev = out[out.length - 1];
-      if (prev && prev.kind === "assistant_group") {
-        prev.text += ev.payload.text;
-      } else {
-        out.push({ kind: "assistant_group", id: ev.id, text: ev.payload.text });
-      }
-      continue;
-    }
-
-    if (ev.payload.type === "thinking") {
-      const prev = out[out.length - 1];
-      if (prev && prev.kind === "thinking_group") {
-        prev.text += (prev.text.endsWith("\n") ? "" : "\n") + ev.payload.text;
-      } else {
-        out.push({ kind: "thinking_group", id: ev.id, text: ev.payload.text });
-      }
-      continue;
-    }
-
-    if (ev.payload.type === "tool_call") {
-      const callId = ev.payload.call_id || ev.id;
-      const incomingArgs = (ev.payload.args || {}) as Record<string, unknown>;
-      const existing = toolByCallId.get(callId);
-      if (existing) {
-        if (isGenericToolLabel(existing.toolName) || !isGenericToolLabel(ev.payload.tool_name)) {
-          existing.toolName = ev.payload.tool_name || existing.toolName;
-        }
-        if (Object.keys(incomingArgs).length > 0) {
-          existing.args = { ...existing.args, ...incomingArgs };
-        }
-        existing.hasCall = true;
-      } else {
-        const item: ToolTimelineItem = {
-          kind: "tool_step",
-          id: ev.id,
-          callId,
-          toolName: ev.payload.tool_name || "tool",
-          args: incomingArgs,
-          output: "",
-          isError: false,
-          hasCall: true,
-          hasResult: false,
-        };
-        toolByCallId.set(callId, item);
-        out.push(item);
-      }
-      continue;
-    }
-
-    if (ev.payload.type === "tool_result") {
-      const callId = ev.payload.call_id || ev.id;
-      const existing = toolByCallId.get(callId);
-      if (existing) {
-        if (
-          ev.payload.tool_name &&
-          (isGenericToolLabel(existing.toolName) || !isGenericToolLabel(ev.payload.tool_name))
-        ) {
-          existing.toolName = ev.payload.tool_name;
-        }
-        existing.output = ev.payload.output || "";
-        existing.isError = !!ev.payload.is_error;
-        existing.hasResult = true;
-      } else {
-        const item: ToolTimelineItem = {
-          kind: "tool_step",
-          id: ev.id,
-          callId,
-          toolName: ev.payload.tool_name || "tool",
-          args: {},
-          output: ev.payload.output || "",
-          isError: !!ev.payload.is_error,
-          hasCall: false,
-          hasResult: true,
-        };
-        toolByCallId.set(callId, item);
-        out.push(item);
-      }
-      continue;
-    }
-
-    out.push({ kind: "event", event: ev });
-  }
-
-  return out;
-}
-
-function groupRenderEntries(entries: RenderEntry[]): GroupedRenderEntry[] {
-  const out: GroupedRenderEntry[] = [];
-  for (const item of entries) {
-    if (item.kind === "tool_step") {
-      const prev = out[out.length - 1];
-      if (prev && prev.kind === "tool_group") {
-        prev.steps.push(item);
-      } else {
-        out.push({ kind: "tool_group", id: `tg_${item.id}`, steps: [item] });
-      }
-    } else {
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-function summarizeToolGroup(steps: ToolTimelineItem[], isWorking: boolean): {
-  title: string;
-  subtitle: string;
-  anyRunning: boolean;
-  errorCount: number;
-} {
-  const runningStep = isWorking ? [...steps].reverse().find((s) => !s.hasResult) : undefined;
-  const errorCount = steps.filter((s) => s.isError).length;
-
-  if (steps.length === 1) {
-    const h = humanizeTool(steps[0]);
-    return {
-      title: runningStep ? `${h.activeVerb}…` : h.verb,
-      subtitle: h.target,
-      anyRunning: !!runningStep,
-      errorCount,
-    };
-  }
-
-  if (runningStep) {
-    const h = humanizeTool(runningStep);
-    return {
-      title: `${h.activeVerb}…`,
-      subtitle: h.target ? `${h.target} · step ${steps.length}` : `step ${steps.length}`,
-      anyRunning: true,
-      errorCount,
-    };
-  }
-
-  const counts: Record<ToolCategory, number> = {
-    read: 0,
-    edit: 0,
-    cmd: 0,
-    search: 0,
-    other: 0,
-  };
-  for (const s of steps) {
-    counts[humanizeTool(s).category]++;
-  }
-  const parts: string[] = [];
-  if (counts.read > 0) parts.push(`${counts.read} read${counts.read > 1 ? "s" : ""}`);
-  if (counts.edit > 0) parts.push(`${counts.edit} edit${counts.edit > 1 ? "s" : ""}`);
-  if (counts.cmd > 0) parts.push(`${counts.cmd} command${counts.cmd > 1 ? "s" : ""}`);
-  if (counts.search > 0) parts.push(`${counts.search} search${counts.search > 1 ? "es" : ""}`);
-  if (counts.other > 0) parts.push(`${counts.other} action${counts.other > 1 ? "s" : ""}`);
-
-  const title =
-    errorCount > 0
-      ? `${steps.length} steps · ${errorCount} failed`
-      : `Completed ${steps.length} steps`;
-  return {
-    title,
-    subtitle: parts.join(", "),
-    anyRunning: false,
-    errorCount,
-  };
 }
 
 function needsClaudeLoginHint(text: string): boolean {
@@ -482,33 +152,6 @@ function needsCodexLoginHint(text: string): boolean {
   const low = text.toLowerCase();
   return low.includes("codex login") || low.includes("401 unauthorized") || low.includes("missing bearer");
 }
-
-interface AssistantMessageBubbleProps {
-  id: string;
-  text: string;
-  copied: boolean;
-  onCopy: (id: string, text: string) => void;
-}
-
-const AssistantMessageBubble = React.memo<AssistantMessageBubbleProps>(
-  ({ id, text, copied, onCopy }) => (
-    <div className="msg msg-assistant">
-      <MarkdownBody text={text} />
-      <div className="msg-footer-actions">
-        <button
-          type="button"
-          className="msg-copy-btn"
-          onClick={() => onCopy(id, text)}
-          title="Copy response"
-        >
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          <span>{copied ? "Copied" : "Copy"}</span>
-        </button>
-      </div>
-    </div>
-  )
-);
-AssistantMessageBubble.displayName = "AssistantMessageBubble";
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
   visible,
@@ -558,12 +201,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const actionsRef = useRef<HTMLButtonElement>(null);
+  const [showThinking, setShowThinking] = useState(false);
   const [sheet, setSheet] = useState<ComposerSheet>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [startingQuick, setStartingQuick] = useState(false);
-  const [attachments, setAttachments] = useState<Array<AttachmentInfo & { previewUrl: string }>>([]);
+  const [attachments, setAttachments] = useState<string[]>([]);
+  /** What was in the composer before a sent message was put there to edit. */
+  const [beforeEdit, setBeforeEdit] = useState<{ draft: string; attachments: string[] } | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [contextChoice, setContextChoice] = useState<"offered" | "added" | "dismissed">("offered");
   const [pickedContextId, setPickedContextId] = useState<string | null>(null);
@@ -575,8 +220,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   useEffect(() => {
     setContextChoice("offered");
     setPickedContextId(null);
+    setBeforeEdit(null);
   }, [session?.id]);
 
+  const sessionIdRef = useRef(session?.id);
+  sessionIdRef.current = session?.id;
   const draftRef = useRef(composerDraft);
   useEffect(() => {
     draftRef.current = composerDraft;
@@ -670,24 +318,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     try {
       for (const file of imgs.slice(0, 4)) {
         const uploaded = await api.uploadAttachment(file);
-        const previewUrl = URL.createObjectURL(file);
-        setAttachments((prev) => [...prev, { ...uploaded, previewUrl }]);
+        setAttachments((prev) => [...prev, uploaded.path]);
       }
-      onCopyNotice?.(imgs.length === 1 ? "Image attached" : `${Math.min(imgs.length, 4)} images attached`);
     } catch (e: unknown) {
       onCopyNotice?.(e instanceof Error ? e.message : "Failed attaching image");
     } finally {
       setUploadingImage(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
-  };
-
-  const removeAttachment = (id: string) => {
-    setAttachments((prev) => {
-      const found = prev.find((a) => a.id === id);
-      if (found) URL.revokeObjectURL(found.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
   };
 
   const slashQueryMatch = useMemo(() => {
@@ -779,15 +417,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     return () => onRegisterOverlayCloser(null);
   }, [sheet, onRegisterOverlayCloser]);
 
-  // Auto-grow composer textarea smoothly from 1 line up to 160px.
+  // Auto-grow composer textarea smoothly from 1 line up to its CSS max-height.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.height = `${el.scrollHeight}px`;
   }, [composerDraft]);
 
-  const groupedEntries = useMemo(() => groupRenderEntries(coalesceEvents(events)), [events]);
+  const groupedEntries = useMemo(() => chatEntries(events), [events]);
 
   // Force scroll to bottom when switching sessions.
   useEffect(() => {
@@ -817,21 +455,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     setIsNearBottom(true);
   };
-
-  const toggle = (id: string) => {
-    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const copyMessage = useCallback(async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      onCopyNotice?.("Copied response");
-      window.setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1600);
-    } catch {
-      // ignore clipboard restrictions
-    }
-  }, [onCopyNotice]);
 
   const isWorking = session?.status === "working";
   const isAgy = session?.agent_kind === "agy_cli";
@@ -909,14 +532,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const submitText = async (raw: string) => {
     const t = raw.trim();
-    if ((!t && attachments.length === 0) || startingQuick) return;
-    const prefixLines = attachments.map((a) => `[Attached image: ${a.path}]`);
-    const finalPrompt = [...prefixLines, t].filter(Boolean).join("\n");
-    const toRevoke = [...attachments];
-    setAttachments([]);
-    for (const a of toRevoke) {
-      URL.revokeObjectURL(a.previewUrl);
-    }
+    if ((!t && attachments.length === 0) || startingQuick || uploadingImage) return;
+    const finalPrompt = joinMessage(attachments, t);
+    // Sending an edited message brings back what was being written before it.
+    setAttachments(beforeEdit?.attachments ?? []);
+    setBeforeEdit(null);
     setPickerDismissed(false);
     if (!session) {
       setStartingQuick(true);
@@ -928,20 +548,53 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       }
       return;
     }
-    onSendPrompt(finalPrompt, contextChoice === "added" ? contextSource?.id : undefined);
+    const contextFrom = contextChoice === "added" ? contextSource?.id : undefined;
     setContextChoice("offered");
     setPickedContextId(null);
-    onComposerDraftChange("");
+    draftRef.current = beforeEdit?.draft ?? "";
+    onComposerDraftChange(draftRef.current);
     setIsNearBottom(true);
+    void onSendPrompt(finalPrompt, contextFrom).then((sent) => {
+      // Nothing typed is lost, unless something new was typed or another chat was opened.
+      if (sent || draftRef.current || sessionIdRef.current !== session.id) return;
+      onComposerDraftChange(t);
+      setAttachments((now) => (now.length > 0 ? now : attachments));
+    });
     window.requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     });
   };
 
+  const editMessage = (message: string) => {
+    const { images, text } = splitMessage(message);
+    setBeforeEdit((before) => before ?? { draft: composerDraft, attachments });
+    setAttachments(images);
+    onComposerDraftChange(text);
+    textareaRef.current?.focus();
+  };
+
+  const cancelEdit = () => {
+    if (!beforeEdit) return;
+    setAttachments(beforeEdit.attachments);
+    onComposerDraftChange(beforeEdit.draft);
+    setBeforeEdit(null);
+  };
+
+  const retryMessage = (message: string) => {
+    setIsNearBottom(true);
+    void onSendPrompt(message);
+  };
+
   const handleStarterPrompt = (prompt: string) => {
     void submitText(prompt);
   };
+
+  const lastEntry = groupedEntries[groupedEntries.length - 1];
+  const toolRunning =
+    !!isWorking && lastEntry?.kind === "activity" && summarizeActivity(lastEntry.steps, true).running;
+  const lastUserMessageId = [...events].reverse().find((e) => e.payload.type === "user_message")?.id;
+  const canSend = (!!composerDraft.trim() || attachments.length > 0) && !startingQuick && !uploadingImage;
 
   const showHomeCanvas = !session || (groupedEntries.length === 0 && !isWorking);
 
@@ -1107,162 +760,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           ) : (
             groupedEntries.map((entry) => {
-              if (entry.kind === "assistant_group") {
+              if (entry.kind === "assistant") {
+                return <AssistantMessage key={entry.id} text={entry.text} />;
+              }
+              if (entry.kind === "activity") {
                 return (
-                  <AssistantMessageBubble
+                  <Activity
                     key={entry.id}
-                    id={entry.id}
-                    text={entry.text}
-                    copied={copiedId === entry.id}
-                    onCopy={copyMessage}
+                    steps={entry.steps}
+                    live={!!isWorking && entry === lastEntry}
                   />
-                );
-              }
-
-              if (entry.kind === "thinking_group") {
-                const open = !!expanded[entry.id];
-                return (
-                  <div key={entry.id} className="thought-disclosure">
-                    <button
-                      type="button"
-                      className="thought-head"
-                      onClick={() => toggle(entry.id)}
-                    >
-                      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                      <span>Thought process</span>
-                    </button>
-                    {open && <pre className="thought-body">{stripAnsi(entry.text)}</pre>}
-                  </div>
-                );
-              }
-
-              if (entry.kind === "tool_group") {
-                const groupOpen = !!expanded[entry.id];
-                const summary = summarizeToolGroup(entry.steps, !!isWorking);
-                const singleStep = entry.steps.length === 1 ? entry.steps[0] : null;
-                const singleCleanOut = singleStep?.output ? stripAnsi(singleStep.output) : "";
-                const singleInputPreview = singleStep ? formatToolInputPreview(singleStep.args || {}) : "";
-                const singleHasDetails = !!singleCleanOut || !!singleInputPreview;
-
-                return (
-                  <div
-                    key={entry.id}
-                    className={`activity-group ${summary.errorCount > 0 ? "has-error" : ""}`}
-                  >
-                    <button
-                      type="button"
-                      className="activity-head"
-                      onClick={() => (singleStep && !singleHasDetails ? undefined : toggle(entry.id))}
-                      disabled={!!singleStep && !singleHasDetails}
-                    >
-                      {summary.anyRunning ? (
-                        <Loader2 size={14} className="spin tool-icon-running" />
-                      ) : summary.errorCount > 0 ? (
-                        <AlertCircle size={14} className="tool-icon-error" />
-                      ) : (
-                        <CheckCircle2 size={14} className="tool-icon-done" />
-                      )}
-                      <span className="activity-title">{summary.title}</span>
-                      {summary.subtitle && (
-                        <span className="activity-sub truncate">{summary.subtitle}</span>
-                      )}
-                      {(!singleStep || singleHasDetails) && (
-                        <span className="activity-chevron">
-                          {groupOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                        </span>
-                      )}
-                    </button>
-
-                    {groupOpen && singleStep && singleHasDetails && (
-                      <div className="activity-detail-pane">
-                        {singleInputPreview && (
-                          <div className="tool-section">
-                            <div className="tool-section-label">Input</div>
-                            <pre className="tool-step-pre">{singleInputPreview}</pre>
-                          </div>
-                        )}
-                        {singleCleanOut && (
-                          <div className="tool-section">
-                            <div className="tool-section-label">
-                              {singleStep.isError ? "Error" : "Output"}
-                            </div>
-                            <pre className={`tool-step-pre ${singleStep.isError ? "error" : ""}`}>
-                              {isDiffText("", singleCleanOut) ? (
-                                <DiffLines code={singleCleanOut} />
-                              ) : (
-                                singleCleanOut
-                              )}
-                            </pre>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {groupOpen && !singleStep && (
-                      <div className="activity-steps-list">
-                        {entry.steps.map((step) => {
-                          const h = humanizeTool(step);
-                          const stepOpen = !!expanded[step.id];
-                          const inputPreview = formatToolInputPreview(step.args || {});
-                          const cleanOut = step.output ? stripAnsi(step.output) : "";
-                          const outIsDiff = cleanOut ? isDiffText("", cleanOut) : false;
-                          const running = !step.hasResult && !!isWorking;
-                          const hasDetails = !!inputPreview || !!cleanOut;
-                          return (
-                            <div key={step.id} className="activity-step">
-                              <button
-                                type="button"
-                                className="activity-step-head"
-                                onClick={() => hasDetails && toggle(step.id)}
-                                disabled={!hasDetails}
-                              >
-                                {running ? (
-                                  <Loader2 size={13} className="spin tool-icon-running" />
-                                ) : step.isError ? (
-                                  <AlertCircle size={13} className="tool-icon-error" />
-                                ) : step.hasResult ? (
-                                  <CheckCircle2 size={13} className="tool-icon-done" />
-                                ) : (
-                                  <Wrench size={13} className="tool-icon-idle" />
-                                )}
-                                <span className="activity-step-verb">
-                                  {running ? `${h.activeVerb}…` : h.verb}
-                                </span>
-                                {h.target && (
-                                  <span className="activity-step-target truncate">{h.target}</span>
-                                )}
-                                {hasDetails && (
-                                  <span className="activity-chevron">
-                                    {stepOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                                  </span>
-                                )}
-                              </button>
-                              {stepOpen && hasDetails && (
-                                <div className="activity-detail-pane nested">
-                                  {inputPreview && (
-                                    <div className="tool-section">
-                                      <div className="tool-section-label">Input</div>
-                                      <pre className="tool-step-pre">{inputPreview}</pre>
-                                    </div>
-                                  )}
-                                  {cleanOut && (
-                                    <div className="tool-section">
-                                      <div className="tool-section-label">
-                                        {step.isError ? "Error" : "Output"}
-                                      </div>
-                                      <pre className={`tool-step-pre ${step.isError ? "error" : ""}`}>
-                                        {outIsDiff ? <DiffLines code={cleanOut} /> : cleanOut}
-                                      </pre>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
                 );
               }
 
@@ -1271,9 +778,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               switch (p.type) {
                 case "user_message":
                   return (
-                    <div key={ev.id} className="msg msg-user">
-                      <div className="msg-body prewrap">{p.text}</div>
-                    </div>
+                    <UserMessage
+                      key={ev.id}
+                      message={p.text}
+                      fromTerminal={p.terminal}
+                      onEdit={() => editMessage(p.text)}
+                      onRetry={
+                        ev.id === lastUserMessageId && !isWorking ? () => retryMessage(p.text) : undefined
+                      }
+                    />
                   );
                 case "approval_request": {
                   const pending = pendingForSession.get(p.approval_id);
@@ -1394,22 +907,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           {isWorking && (
             <div className="streaming-block">
               {streamingThinking && (
-                <div className="thought-disclosure">
+                <div className="activity">
                   <button
                     type="button"
-                    className="thought-head"
-                    onClick={() => toggle("__live_thinking__")}
+                    className="activity-line"
+                    onClick={() => setShowThinking(!showThinking)}
+                    aria-expanded={showThinking}
                   >
-                    {expanded["__live_thinking__"] ? (
-                      <ChevronDown size={14} />
-                    ) : (
-                      <ChevronRight size={14} />
-                    )}
-                    <span>Thinking…</span>
+                    <span className="activity-title">Thinking…</span>
+                    <ChevronDown size={14} className={showThinking ? undefined : "closed"} />
                   </button>
-                  {expanded["__live_thinking__"] && (
-                    <pre className="thought-body">{streamingThinking}</pre>
-                  )}
+                  {showThinking && <pre className="thought-body">{streamingThinking}</pre>}
                 </div>
               )}
               {streamingText ? (
@@ -1418,30 +926,30 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <span className="streaming-cursor" aria-hidden="true" />
                 </div>
               ) : (
-                <div className="streaming-pulse">
-                  <span className="pulse-dot" />
-                  <span>Thinking…</span>
-                </div>
+                !streamingThinking &&
+                !toolRunning && (
+                  <div className="streaming-pulse">
+                    <span className="pulse-dot" />
+                    <span>Working…</span>
+                  </div>
+                )
               )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Floating scroll-to-bottom button */}
-      {!isNearBottom && groupedEntries.length > 0 && (
-        <button
-          type="button"
-          className="scroll-bottom-fab"
-          onClick={scrollToBottom}
-          aria-label="Jump to latest message"
-        >
-          <ArrowDown size={17} />
-        </button>
-      )}
-
-      {/* Floating Mobile Power Composer */}
       <div className="composer-wrap">
+        {!isNearBottom && groupedEntries.length > 0 && (
+          <button
+            type="button"
+            className="scroll-bottom-fab"
+            onClick={scrollToBottom}
+            aria-label="Jump to latest message"
+          >
+            <ArrowDown size={17} />
+          </button>
+        )}
         <div className="composer-card">
           {slashMatches.length > 0 && (
             <div className="composer-popover" role="listbox" aria-label="Slash commands">
@@ -1512,21 +1020,36 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           )}
 
-          {attachments.length > 0 && (
+          {beforeEdit && (
+            <div className="context-offer">
+              <Pencil size={14} />
+              <span className="context-offer-text">Edited copy, sent as a new message</span>
+              <button type="button" className="icon-btn" onClick={cancelEdit} aria-label="Cancel edit">
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {(attachments.length > 0 || uploadingImage) && (
             <div className="attachment-strip horizontal-scroll">
-              {attachments.map((att) => (
-                <div key={att.id} className="attachment-chip">
-                  <img src={att.previewUrl} alt={att.file_name} className="attachment-thumb" />
+              {attachments.map((path) => (
+                <div key={path} className="attachment-chip">
+                  <img src={attachmentUrl(path)} alt="Attached" className="attachment-thumb" />
                   <button
                     type="button"
                     className="attachment-remove"
-                    onClick={() => removeAttachment(att.id)}
+                    onClick={() => setAttachments((prev) => prev.filter((p) => p !== path))}
                     aria-label="Remove attachment"
                   >
                     <X size={11} />
                   </button>
                 </div>
               ))}
+              {uploadingImage && (
+                <div className="attachment-chip is-loading">
+                  <Loader2 size={16} className="spin" />
+                </div>
+              )}
             </div>
           )}
 
@@ -1546,7 +1069,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             className="composer-input"
             placeholder={
               isWorking
-                ? "Thinking…"
+                ? "Send a message to interrupt…"
                 : !session
                 ? `Message ${shortQuickName(quickAgent)}… (@ file, / cmd)`
                 : "Reply… (@ file, / cmd)"
@@ -1622,37 +1145,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <div className="composer-bar">
             <div className="composer-left">
               <button
+                ref={actionsRef}
                 type="button"
-                className="composer-plus-btn"
+                className="composer-icon-btn"
                 onClick={() => setSheet({ kind: "actions" })}
-                title="Actions"
-                aria-label="Open quick actions"
+                title="Attach and more"
+                aria-label="Attach and more"
               >
-                <Plus size={18} />
+                <Plus size={20} />
               </button>
-
-              <button
-                type="button"
-                className="composer-plus-btn"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploadingImage}
-                title="Attach image"
-                aria-label="Attach image"
-              >
-                {uploadingImage ? <Loader2 size={15} className="spin" /> : <ImagePlus size={16} />}
-              </button>
-
-              {voiceSupported && (
-                <button
-                  type="button"
-                  className={`composer-plus-btn ${voiceListening ? "active" : ""}`}
-                  onClick={handleStartVoice}
-                  title="Voice dictation"
-                  aria-label="Voice dictation"
-                >
-                  <Mic size={16} />
-                </button>
-              )}
 
               <div className="composer-pills horizontal-scroll">
                 {session?.agent_kind !== "pty_terminal" && (
@@ -1687,26 +1188,40 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </div>
             </div>
 
-            {isWorking ? (
-              <button
-                type="button"
-                className="btn-stop-circle"
-                onClick={onCancelTurn}
-                aria-label="Stop response"
-              >
-                <Square size={14} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn-send-circle"
-                onClick={() => void submitText(composerDraft)}
-                disabled={(!composerDraft.trim() && attachments.length === 0) || startingQuick}
-                aria-label="Send message"
-              >
-                {startingQuick ? <Loader2 size={16} className="spin" /> : <ArrowUp size={18} />}
-              </button>
-            )}
+            <div className="composer-right">
+              {voiceSupported && (
+                <button
+                  type="button"
+                  className={`composer-icon-btn ${voiceListening ? "active" : ""}`}
+                  onClick={handleStartVoice}
+                  title="Voice dictation"
+                  aria-label="Voice dictation"
+                >
+                  <Mic size={18} />
+                </button>
+              )}
+              {isWorking && (
+                <button
+                  type="button"
+                  className="btn-stop-circle"
+                  onClick={onCancelTurn}
+                  aria-label="Stop response"
+                >
+                  <Square size={13} fill="currentColor" />
+                </button>
+              )}
+              {(!isWorking || canSend) && (
+                <button
+                  type="button"
+                  className="btn-send-circle"
+                  onClick={() => void submitText(composerDraft)}
+                  disabled={!canSend}
+                  aria-label={isWorking ? "Stop and send message" : "Send message"}
+                >
+                  {startingQuick ? <Loader2 size={16} className="spin" /> : <ArrowUp size={18} />}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -1734,10 +1249,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         ))}
       </BottomSheet>
 
-      <BottomSheet
+      <Popover
         open={sheet?.kind === "actions"}
-        title="Actions"
-        subtitle={session ? `${agentLabel(session.agent_kind)} · ${session.title}` : "Workspace tools"}
+        title="Attach and more"
+        anchor={actionsRef}
+        width={340}
         onClose={() => setSheet(null)}
       >
         <SheetOptionRow
@@ -1821,7 +1337,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onOpenClaudeSettings();
           }}
         />
-      </BottomSheet>
+      </Popover>
 
       <BottomSheet
         open={sheet?.kind === "project"}

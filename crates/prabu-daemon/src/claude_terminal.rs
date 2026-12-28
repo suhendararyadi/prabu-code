@@ -337,7 +337,7 @@ fn user_text(content: &Value) -> Option<CanonicalEventKind> {
     } else {
         text.to_string()
     };
-    (!text.is_empty()).then_some(CanonicalEventKind::UserMessage { text })
+    (!text.is_empty()).then_some(CanonicalEventKind::UserMessage { text, terminal: true })
 }
 
 fn tag_text<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -386,13 +386,13 @@ mod tests {
         assert_eq!(
             events,
             [
-                json!({ "type": "user_message", "text": "Run it" }),
+                json!({ "type": "user_message", "text": "Run it", "terminal": true }),
                 json!({ "type": "tool_call", "call_id": "t1", "tool_name": "Bash", "args": { "command": "ls" } }),
                 json!({ "type": "tool_result", "call_id": "t1", "tool_name": "Bash", "output": "a.go", "is_error": false }),
-                json!({ "type": "user_message", "text": "And test it" }),
+                json!({ "type": "user_message", "text": "And test it", "terminal": true }),
                 json!({ "type": "assistant_message", "text": "Done" }),
                 json!({ "type": "system_notice", "level": "info", "text": "Interrupted in the terminal." }),
-                json!({ "type": "user_message", "text": "/review main.go" }),
+                json!({ "type": "user_message", "text": "/review main.go", "terminal": true }),
             ]
         );
     }

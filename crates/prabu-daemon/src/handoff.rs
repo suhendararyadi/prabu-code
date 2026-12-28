@@ -41,7 +41,7 @@ fn one_line(text: &str, max_chars: usize) -> String {
 
 fn user_messages(events: &[CanonicalEvent]) -> impl DoubleEndedIterator<Item = &str> {
     events.iter().filter_map(|ev| match &ev.payload {
-        CanonicalEventKind::UserMessage { text } if !text.trim().is_empty() => Some(text.trim()),
+        CanonicalEventKind::UserMessage { text, .. } if !text.trim().is_empty() => Some(text.trim()),
         _ => None,
     })
 }
@@ -250,7 +250,7 @@ mod tests {
             .collect()
     }
     fn user(text: &str) -> CanonicalEventKind {
-        CanonicalEventKind::UserMessage { text: text.into() }
+        CanonicalEventKind::UserMessage { text: text.into(), terminal: false }
     }
     fn agent(text: &str) -> CanonicalEventKind {
         CanonicalEventKind::AssistantMessage { text: text.into() }

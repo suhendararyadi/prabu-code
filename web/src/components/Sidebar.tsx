@@ -331,7 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         title={STATUS_LABEL[session.status]}
                       />
                       <span className="session-title">{session.title}</span>
-                      {session.unread && <span className="unread-dot" aria-label="Unread" />}
+                      {session.unread && !isActive && <span className="unread-dot" aria-label="Unread" />}
                     </div>
                     <div className="session-row-sub truncate">{metaParts.join(" · ")}</div>
                   </div>

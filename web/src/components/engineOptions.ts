@@ -111,10 +111,22 @@ export function shortModelName(choice: OptionChoice): string {
 
 const MAIN_LIMIT = 7;
 
+/** The model that `choice` stands for, when that is the engine's default. */
+function namedModel(list: OptionList, choice: OptionChoice): OptionChoice | undefined {
+  return list.choices.find((c) => c.value && !c.more && !choice.value && c.name === choice.label);
+}
+
+/** The row to mark as chosen among the main models. */
+export function chosenMainModel(list: OptionList): OptionChoice | undefined {
+  const chosen = currentChoice(list);
+  return chosen && (namedModel(list, chosen) ?? chosen);
+}
+
 /** The models to show first, always including the chosen one. */
 export function mainModels(list: OptionList): OptionChoice[] {
-  const main = list.choices.filter((c) => !c.more);
+  // A default that is also listed by name would show the same model twice.
+  const main = list.choices.filter((c) => !c.more && !namedModel(list, c));
   const first = main.length > MAIN_LIMIT ? main.slice(0, MAIN_LIMIT - 1) : main;
-  const chosen = currentChoice(list);
+  const chosen = chosenMainModel(list);
   return chosen && !first.includes(chosen) ? [...first, chosen] : first;
 }

@@ -215,7 +215,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .find_map(|e| match e.payload {
-                prabu_core::CanonicalEventKind::UserMessage { text } => Some(text),
+                prabu_core::CanonicalEventKind::UserMessage { text, .. } => Some(text),
                 _ => None,
             })
             .unwrap();
@@ -240,7 +240,7 @@ mod tests {
         let shown: Vec<_> = events
             .iter()
             .filter_map(|e| match &e.payload {
-                prabu_core::CanonicalEventKind::UserMessage { text } => Some(text.as_str()),
+                prabu_core::CanonicalEventKind::UserMessage { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -806,7 +806,7 @@ echo '{"type":"result","subtype":"success","session_id":"claude-sid-1","is_error
             .unwrap()
             .into_iter()
             .filter_map(|event| match event.payload {
-                prabu_core::CanonicalEventKind::UserMessage { text } => Some(text),
+                prabu_core::CanonicalEventKind::UserMessage { text, .. } => Some(text),
                 _ => None,
             })
             .collect();
@@ -2290,7 +2290,7 @@ for line in sys.stdin:
             .db
             .append_event(
                 sid.clone(),
-                prabu_core::CanonicalEventKind::UserMessage { text: "first".into() },
+                prabu_core::CanonicalEventKind::UserMessage { text: "first".into(), terminal: false },
             )
             .await
             .unwrap();
@@ -2298,7 +2298,7 @@ for line in sys.stdin:
             .db
             .append_event(
                 sid.clone(),
-                prabu_core::CanonicalEventKind::UserMessage { text: "second".into() },
+                prabu_core::CanonicalEventKind::UserMessage { text: "second".into(), terminal: false },
             )
             .await
             .unwrap();

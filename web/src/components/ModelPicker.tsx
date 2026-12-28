@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, RefreshCw, Search } from "lucide-react";
 import { AgentKind, EngineOptions, OptionChoice, OptionList } from "../api/client";
-import { currentChoice, mainModels, shortModelName } from "./engineOptions";
+import { chosenMainModel, currentChoice, mainModels, shortModelName } from "./engineOptions";
 import { Popover } from "./Popover";
 
 export interface EngineItem {
@@ -53,7 +53,12 @@ const Row: React.FC<{
   </button>
 );
 
-function choiceRow(list: OptionList, choice: OptionChoice, onClick: () => void) {
+function choiceRow(
+  list: OptionList,
+  choice: OptionChoice,
+  onClick: () => void,
+  selected = choice.value === list.current
+) {
   const { name, label, description } = choice;
   const adds = label && label !== name && !description.includes(label);
   return (
@@ -61,7 +66,7 @@ function choiceRow(list: OptionList, choice: OptionChoice, onClick: () => void) 
       key={choice.value || "default"}
       name={name}
       description={[adds && label, description].filter(Boolean).join(" · ")}
-      selected={choice.value === list.current}
+      selected={selected}
       onClick={onClick}
     />
   );
@@ -130,7 +135,10 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
           {loading ? `Asking ${engineName} for its models…` : `No answer from ${engineName}.`}
         </p>
       )}
-      {model && mainModels(model).map((c) => choiceRow(model, c, () => pickModel(c.value)))}
+      {model &&
+        mainModels(model).map((c) =>
+          choiceRow(model, c, () => pickModel(c.value), c === chosenMainModel(model))
+        )}
       {effort && (
         <>
           <div className="menu-divider" />
@@ -274,6 +282,7 @@ export const ModePicker: React.FC<PickerProps> = ({ options, open, onOpenChange,
   const anchor = useRef<HTMLButtonElement>(null);
   const mode = options?.mode;
   if (!mode) return null;
+  const name = currentChoice(mode)?.name || mode.name;
   return (
     <>
       <button
@@ -285,7 +294,7 @@ export const ModePicker: React.FC<PickerProps> = ({ options, open, onOpenChange,
         aria-label="Mode"
         onClick={() => onOpenChange(!open)}
       >
-        <span className="truncate">{currentChoice(mode)?.name || mode.name}</span>
+        <span className="truncate">{name === "Default" ? "Default mode" : name}</span>
         <ChevronDown size={13} />
       </button>
       <Popover open={open} title="Mode" anchor={anchor} onClose={() => onOpenChange(false)}>
