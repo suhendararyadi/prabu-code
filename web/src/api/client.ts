@@ -130,17 +130,6 @@ export interface BridgeConfig {
   created_at: string;
 }
 
-export interface ClaudeSessionConfig {
-  permission_mode: string;
-  claude_session_id: string | null;
-}
-
-export interface CodexSessionConfig {
-  sandbox_mode: string;
-  reasoning_effort: string;
-  codex_session_id: string | null;
-}
-
 export interface NativeClaudeStatus {
   glibc_installed: boolean;
   host_glibc_available: boolean;
@@ -208,26 +197,33 @@ export interface BoardDoc {
   updated_at: string;
 }
 
-export interface AcpOptionChoice {
+/** An empty `value` leaves the choice to the engine. */
+export interface OptionChoice {
   value: string;
   name: string;
   description: string;
   group: string;
+  /** What to show once chosen, when `name` alone does not say it. */
+  label: string;
+  /** Shown only under "More models". */
+  more: boolean;
 }
 
-export interface AcpConfigOption {
+export interface OptionList {
   id: string;
   name: string;
-  category: string;
-  current_value: string;
-  options: AcpOptionChoice[];
-  transport: string;
+  current: string;
+  choices: OptionChoice[];
 }
 
-export interface AcpSessionInfo {
-  acp_session_id: string;
-  agent_name: string;
-  config_options: AcpConfigOption[];
+/** What can be chosen for a chat, in the same form for every engine. */
+export interface EngineOptions {
+  provider: OptionList | null;
+  model: OptionList | null;
+  effort: OptionList | null;
+  mode: OptionList | null;
+  other: OptionList[];
+  notice: string;
 }
 
 export interface DaemonInfo {
@@ -591,6 +587,7 @@ export const api = {
     agent_kind: AgentKind;
     provider?: string;
     model?: string;
+    mode?: string;
     command?: string;
     auto_approve?: boolean;
   }) => req<Session>("/api/sessions", { method: "POST", body: JSON.stringify(body) }),
@@ -643,38 +640,39 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  getAcpOptions: (sessionId: string) =>
-    req<AcpSessionInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/acp/options`),
-  setAcpOption: (sessionId: string, config_id: string, value: string) =>
-    req<AcpSessionInfo>(`/api/sessions/${encodeURIComponent(sessionId)}/acp/option`, {
+  getSessionOptions: (sessionId: string, refresh = false) =>
+    req<EngineOptions>(`/api/sessions/${encodeURIComponent(sessionId)}/options?refresh=${refresh}`),
+  setSessionOption: (sessionId: string, option: string, value: string) =>
+    req<EngineOptions>(`/api/sessions/${encodeURIComponent(sessionId)}/options`, {
       method: "POST",
-      body: JSON.stringify({ config_id, value }),
+      body: JSON.stringify({ option, value }),
     }),
-  setSessionModel: (sessionId: string, model: string, provider?: string) =>
-    req<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/model`, {
-      method: "POST",
-      body: JSON.stringify({ model, provider }),
-    }),
-  updateSessionConfig: (
-    sessionId: string,
-    body: {
-      title?: string;
-      model?: string;
-      provider?: string;
-      auto_approve?: boolean;
-      claude_mode?: string;
-      codex_sandbox?: string;
-      codex_effort?: string;
-    }
-  ) =>
+  /** Options for a chat that does not exist yet. */
+  getNewChatOptions: (query: {
+    agent_kind: AgentKind;
+    provider?: string;
+    project_id?: string;
+    refresh?: boolean;
+  }) =>
+    req<EngineOptions>(
+      `/api/options?${new URLSearchParams({
+        agent_kind: query.agent_kind,
+        provider: query.provider ?? "",
+        project_id: query.project_id ?? "",
+        refresh: String(!!query.refresh),
+      })}`
+    ),
+  setNewChatOption: (body: {
+    agent_kind: AgentKind;
+    provider: string;
+    option: string;
+    value: string;
+  }) => req<EngineOptions>("/api/options", { method: "POST", body: JSON.stringify(body) }),
+  renameSession: (sessionId: string, title: string) =>
     req<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/config`, {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ title }),
     }),
-  getClaudeConfig: (sessionId: string) =>
-    req<ClaudeSessionConfig>(`/api/sessions/${encodeURIComponent(sessionId)}/claude-config`),
-  getCodexConfig: (sessionId: string) =>
-    req<CodexSessionConfig>(`/api/sessions/${encodeURIComponent(sessionId)}/codex-config`),
   listApprovals: (pendingOnly = true) =>
     req<ApprovalItem[]>(`/api/approvals?pending_only=${pendingOnly}`),
   resolveApproval: (id: string, approved: boolean, reason?: string) =>

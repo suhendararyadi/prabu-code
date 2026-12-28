@@ -171,7 +171,7 @@ export function defaultConfigForKind(kind: AgentKind): { provider: string; comma
   }
   switch (kind) {
     case "direct_llm":
-      return { provider: "anthropic", command: "" };
+      return { provider: "", command: "" }; // The one used last.
     case "generic_acp":
       return { provider: "acp", command: "" };
     case "pty_terminal":

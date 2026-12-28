@@ -648,6 +648,7 @@ for line in sys.stdin:
     // Forgets every choice when it is started again, as real agents do.
     const OPENCODE: &str = r#"#!/usr/bin/env python3
 import sys, json, os, time
+open("started", "a").write("x")
 state = {"model": "a", "level": "low", "mode": "build"}
 def option(id, category, values):
     return {"id": id, "name": id, "category": category, "currentValue": state[id],
@@ -902,6 +903,16 @@ for line in sys.stdin:
         assert_eq!(values(&options["effort"]), ["", "low", "high"]);
         let (_, options) = app.send("/api/options?agent_kind=opencode_acp", None).await;
         assert_eq!(options["model"]["current"], "b");
+    }
+
+    #[tokio::test]
+    async fn reading_options_during_the_first_message_starts_one_agent() {
+        let app = App::start().await;
+        let chat = app.new_chat("opencode_acp", json!({})).await;
+        let (options, answer) = tokio::join!(app.options(&chat), app.ask(&chat, "hi"));
+        assert!(options["notice"].is_string());
+        assert_eq!(answer, "used a/low/build");
+        assert_eq!(std::fs::read_to_string(app.repo.join("started")).unwrap(), "x");
     }
 
     #[tokio::test]

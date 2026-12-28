@@ -7,11 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **New Model Picker**: one button shows the model and effort of the chat and opens a menu right above it, with the main models, effort, and all models with search. It works the same for every engine and before the first message, where you can also change the agent. Mode has its own button.
 - **Models and Effort From Every Engine**: the list of models, their effort levels and the agent's modes now come from the engine itself, in one format. Claude Code, Codex and every ACP agent (OpenCode, AGY, Kimi, Qwen and others) report what your own account can use. Effort now also works for Claude Code.
 - **Live Models in Direct API Chats**: Anthropic, Gemini, OpenAI, OpenRouter and Ollama list the models your key can use, with their effort levels.
 - **Last Choice for New Chats**: a new chat starts with the model and effort you last chose for that engine. Permission modes are never carried over.
 
 ### Fixed
+- **Agent Started Twice**: the first message of a chat with OpenCode, AGY and other ACP agents could start a second copy of the agent, which then missed part of the conversation.
 - **Forgotten Effort and Mode**: OpenCode, AGY and other ACP agents went back to their default effort and mode when they were restarted after 10 idle minutes.
 - **Choices Made While an Agent Works**: they no longer wait for the turn to end, and apply from the next message.
 - **Reasoning Models in Direct API Chats**: they lost their reasoning after every tool call, and newer OpenAI models could not combine tools with effort. OpenAI now uses its Responses API.

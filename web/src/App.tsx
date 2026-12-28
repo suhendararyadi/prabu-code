@@ -18,7 +18,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  AcpSessionInfo,
   AgentKind,
   agentLabel,
   api,
@@ -45,7 +44,6 @@ import {
 import {
   defaultConfigForKind,
   engineSpecForKind,
-  isAcpAgentKind,
   isEngineReady,
   NATIVE_ENGINE_SPECS,
 } from "./api/engines";
@@ -170,12 +168,6 @@ export const App: React.FC = () => {
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
   const resolvedTheme: ResolvedTheme = themePref === "system" ? systemTheme : themePref;
 
-  const [claudeMode, setClaudeMode] = useState("acceptEdits");
-  const [codexSandbox, setCodexSandbox] = useState("workspace-write");
-  const [codexEffort, setCodexEffort] = useState("");
-  const [acpInfo, setAcpInfo] = useState<AcpSessionInfo | null>(null);
-  const [acpLoading, setAcpLoading] = useState(false);
-  const [acpError, setAcpError] = useState<string | null>(null);
 
   const [isCompact, setIsCompact] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 960 : false
@@ -561,27 +553,11 @@ export const App: React.FC = () => {
     [sessions, activeSessionId]
   );
 
-  const probeAcp = useCallback(async (sessionId: string) => {
-    setAcpLoading(true);
-    setAcpError(null);
-    try {
-      const info = await api.getAcpOptions(sessionId);
-      setAcpInfo(info);
-    } catch (e: unknown) {
-      setAcpInfo(null);
-      setAcpError(e instanceof Error ? e.message : "Failed to query ACP agent options");
-    } finally {
-      setAcpLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     setEditingTitle(false);
     lastEventSeqRef.current = 0;
     if (!activeSessionId) {
       setEvents([]);
-      setAcpInfo(null);
-      setAcpError(null);
       return;
     }
     let cancelled = false;
@@ -593,39 +569,10 @@ export const App: React.FC = () => {
       .catch(() => {});
     api.markRead(activeSessionId).catch(() => {});
 
-    const kind = activeSession?.agent_kind;
-    if (isAcpAgentKind(kind)) {
-      probeAcp(activeSessionId);
-    } else {
-      setAcpInfo(null);
-      setAcpError(null);
-    }
-
-    if (kind === "claude_bridge") {
-      api
-        .getClaudeConfig(activeSessionId)
-        .then((cfg) => {
-          if (!cancelled) setClaudeMode(cfg.permission_mode || "acceptEdits");
-        })
-        .catch(() => {});
-    }
-
-    if (kind === "codex_cli") {
-      api
-        .getCodexConfig(activeSessionId)
-        .then((cfg) => {
-          if (!cancelled) {
-            setCodexSandbox(cfg.sandbox_mode || "workspace-write");
-            setCodexEffort(cfg.reasoning_effort || "");
-          }
-        })
-        .catch(() => {});
-    }
-
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, activeSession?.agent_kind, probeAcp]);
+  }, [activeSessionId]);
 
   // Keep latest IDs/callbacks in refs so the global event WebSocket never reconnects on session switches.
   useEffect(() => {
@@ -1126,10 +1073,7 @@ export const App: React.FC = () => {
   const handleOpenChat = useCallback(() => {
     setCenterMode("chat");
     api.getInfo().then(setDaemonInfo).catch(() => {});
-    if (activeSession && isAcpAgentKind(activeSession.agent_kind)) {
-      probeAcp(activeSession.id);
-    }
-  }, [activeSession, probeAcp]);
+  }, []);
 
   const handleSelectSession = (idOrSession: string | Session) => {
     const sessObj =
@@ -1158,7 +1102,11 @@ export const App: React.FC = () => {
     if (isCompact) setShowSidebar(false);
   };
 
-  const handleQuickStartPrompt = async (prompt: string, agentOverride?: AgentKind) => {
+  const handleQuickStartPrompt = async (
+    prompt: string,
+    agentOverride?: AgentKind,
+    mode?: string
+  ) => {
     const kind = agentOverride || quickAgent;
     if (!activeProjectId) {
       setComposerDraft(prompt);
@@ -1174,6 +1122,7 @@ export const App: React.FC = () => {
         title: deriveQuickTitle(prompt, kind),
         agent_kind: kind,
         provider: cfg.provider,
+        mode,
         command: cfg.command,
         auto_approve: false,
       });
@@ -1409,63 +1358,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectAcpOption = async (configId: string, value: string) => {
-    if (!activeSessionId) return;
-    try {
-      const updated = await api.setAcpOption(activeSessionId, configId, value);
-      setAcpInfo(updated);
-      notify(`Updated ${configId} → ${value}`);
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : `Failed to update ${configId}`);
-    }
-  };
-
-  const handleUpdateDirectModel = async (provider: string, model: string) => {
-    if (!activeSessionId) return;
-    try {
-      const updated = await api.setSessionModel(activeSessionId, model, provider);
-      setSessions((prev) => upsertSession(prev, updated));
-      notify(`Saved model ${model || provider}`);
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : "Failed to update model");
-    }
-  };
-
-  const handleUpdateClaudeConfig = async (cfg: { model?: string; claude_mode?: string }) => {
-    if (!activeSessionId) return;
-    try {
-      const updated = await api.updateSessionConfig(activeSessionId, cfg);
-      setSessions((prev) => upsertSession(prev, updated));
-      if (cfg.claude_mode) setClaudeMode(cfg.claude_mode);
-      notify(
-        cfg.claude_mode
-          ? `Permission mode → ${cfg.claude_mode}`
-          : `Model → ${cfg.model || "Default"}`
-      );
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : "Failed to update Claude config");
-    }
-  };
-
-  const handleUpdateCodexConfig = async (cfg: {
-    model?: string;
-    codex_sandbox?: string;
-    codex_effort?: string;
-  }) => {
-    if (!activeSessionId) return;
-    try {
-      const updated = await api.updateSessionConfig(activeSessionId, cfg);
-      setSessions((prev) => upsertSession(prev, updated));
-      if (cfg.codex_sandbox) setCodexSandbox(cfg.codex_sandbox);
-      if (cfg.codex_effort !== undefined) setCodexEffort(cfg.codex_effort);
-      if (cfg.codex_sandbox) notify(`Sandbox → ${cfg.codex_sandbox}`);
-      else if (cfg.codex_effort !== undefined) notify(`Effort → ${cfg.codex_effort || "default"}`);
-      else notify(`Model → ${cfg.model || "Default"}`);
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : "Failed to update Codex config");
-    }
-  };
-
   const handleSaveRename = async () => {
     const trimmed = titleDraft.trim();
     if (!activeSessionId || !trimmed) {
@@ -1473,7 +1365,7 @@ export const App: React.FC = () => {
       return;
     }
     try {
-      const updated = await api.updateSessionConfig(activeSessionId, { title: trimmed });
+      const updated = await api.renameSession(activeSessionId, trimmed);
       setSessions((prev) => upsertSession(prev, updated));
       setEditingTitle(false);
     } catch (e: unknown) {
@@ -1745,6 +1637,7 @@ export const App: React.FC = () => {
           <div className={`center-panes ${isSplit ? "is-split" : ""}`}>
             <div className={isSplit || centerMode === "chat" ? "split-left-pane" : "hidden"}>
               <ChatPane
+                visible={isSplit || centerMode === "chat"}
                 session={activeSession}
                 projects={projects}
                 activeProject={activeProject}
@@ -1773,22 +1666,11 @@ export const App: React.FC = () => {
                 composerDraft={composerDraft}
                 streamingText={activeStream?.text || ""}
                 streamingThinking={activeStream?.thinking || ""}
-                claudeMode={claudeMode}
-                codexSandbox={codexSandbox}
-                codexEffort={codexEffort}
                 nativeClaudeInstalled={nativeClaudeInstalled}
                 nativeAgyInstalled={nativeAgyInstalled}
                 nativeCodexInstalled={nativeCodexInstalled}
                 opencodeAvailable={!!daemonInfo?.opencode_available}
                 engines={daemonInfo?.engines}
-                acpInfo={acpInfo}
-                acpLoading={acpLoading}
-                acpError={acpError}
-                onSelectAcpOption={handleSelectAcpOption}
-                onRefreshAcpOptions={() => activeSessionId && probeAcp(activeSessionId)}
-                onUpdateDirectModel={handleUpdateDirectModel}
-                onUpdateClaudeConfig={handleUpdateClaudeConfig}
-                onUpdateCodexConfig={handleUpdateCodexConfig}
                 onOpenClaudeSettings={() => openSettings("engines")}
                 onComposerDraftChange={setComposerDraft}
                 onSendPrompt={handleSendPrompt}

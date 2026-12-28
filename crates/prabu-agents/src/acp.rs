@@ -188,6 +188,8 @@ impl Drop for InFlightGuard {
 #[derive(Clone)]
 pub struct AcpManager {
     conns: Arc<Mutex<HashMap<String, AcpPoolEntry>>>,
+    /// Held while the agent of a session is started, so that it is started only once.
+    starting: Arc<StdMutex<HashMap<String, Arc<Mutex<()>>>>>,
     max_conns: usize,
     idle_ttl: Duration,
 }
@@ -206,6 +208,7 @@ impl AcpManager {
     pub fn with_limits(max_conns: usize, idle_ttl: Duration) -> Self {
         Self {
             conns: Arc::new(Mutex::new(HashMap::new())),
+            starting: Arc::default(),
             max_conns: max_conns.max(1),
             idle_ttl,
         }
@@ -469,6 +472,9 @@ impl AcpManager {
         };
         let command_key = format!("{}|{}", default_cmd, req.worktree_path.display());
 
+        let start_lock =
+            self.starting.lock().unwrap().entry(req.session_id.clone()).or_default().clone();
+        let _starting = start_lock.lock().await;
         let existing = {
             let map = self.conns.lock().await;
             map.get(&req.session_id).cloned()
