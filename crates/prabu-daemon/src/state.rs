@@ -244,6 +244,10 @@ impl SessionRuns {
             .push(pty_id.to_string());
     }
 
+    pub fn tuis(&self, session_id: &str) -> Vec<String> {
+        self.tuis.lock().unwrap().get(session_id).cloned().unwrap_or_default()
+    }
+
     pub fn take_tuis(&self, session_id: &str) -> Vec<String> {
         self.tuis.lock().unwrap().remove(session_id).unwrap_or_default()
     }
@@ -473,6 +477,11 @@ impl AppState {
 
     /// Stops agent terminals that resumed this session's conversation. Plain shells
     /// and dev servers opened from the session are left alone.
+    pub fn has_open_tui(&self, session_id: &str) -> bool {
+        let is_open = |id: &String| self.pty.info(id).is_ok_and(|info| info.alive);
+        self.runs.tuis(session_id).iter().any(is_open)
+    }
+
     pub fn close_agent_tuis(&self, session_id: &str) -> usize {
         self.runs
             .take_tuis(session_id)

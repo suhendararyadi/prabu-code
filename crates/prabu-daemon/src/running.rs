@@ -162,6 +162,10 @@ fn describe(
     let terminal = state.pty.list().into_iter().find(|pty| pty.pid as i32 == first.pid);
     let session = first.variable("PRABU_SESSION_ID").and_then(|id| sessions.get(&id));
     let (kind, name) = match (&terminal, session) {
+        // Started with a script, which says nothing to the user.
+        (Some(terminal), Some(session)) if state.runs.tuis(&session.id).contains(&terminal.id) => {
+            ("terminal", session.agent_kind.display_name().to_string())
+        }
         (Some(terminal), _) => ("terminal", short_command(terminal.command.split(' '))),
         (None, Some(session)) if program.own => {
             ("agent", session.agent_kind.display_name().to_string())

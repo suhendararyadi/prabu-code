@@ -389,6 +389,11 @@ pub async fn for_session(state: &AppState, session: &Session, refresh: bool) -> 
             Some(catalog) => catalog.options,
             None => with_notice(None, "The agent shows its options after this turn."),
         }
+    } else if let (true, Some(catalog)) =
+        (state.has_open_tui(&session.id), stored_catalog(state, &key).await)
+    {
+        // Asking would start a second agent next to the one in the terminal.
+        catalog.options
     } else {
         match probe_acp_options(state, &session.id).await {
             Ok(info) => {
@@ -888,6 +893,31 @@ for line in sys.stdin:
         let (_, options) = app.send("/api/options?agent_kind=zcode_cli", None).await;
         assert!(options["model"].is_null());
         assert!(options["notice"].as_str().unwrap().contains("Terminal"));
+    }
+
+    #[tokio::test]
+    async fn chat_starts_the_agent_anew_after_a_terminal() {
+        let app = App::start().await;
+        let started = || std::fs::read_to_string(app.repo.join("started")).unwrap().len();
+        let chat = app.new_chat("opencode_acp", json!({})).await;
+        app.choose(&chat, "model", "b").await;
+        app.ask(&chat, "hi").await;
+        assert_eq!(started(), 1);
+
+        orchestrator::attach_session_tui(&app.state, &chat.id).await.unwrap();
+        while started() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(app.options(&chat).await["model"]["current"], "b");
+        assert_eq!(started(), 2, "no second agent next to the terminal");
+
+        // Choosing an option does start one, which then misses what is said in the terminal.
+        app.choose(&chat, "effort", "high").await;
+        assert_eq!(started(), 3);
+        assert_eq!(app.ask(&chat, "hi").await, "used b/high/build");
+        assert_eq!(started(), 4);
+        app.ask(&chat, "hi").await;
+        assert_eq!(started(), 4);
     }
 
     #[tokio::test]
