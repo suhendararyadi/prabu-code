@@ -1,7 +1,9 @@
 pub mod api;
 pub mod auth;
+pub mod blocked_calls;
 pub mod claude_terminal;
 pub mod engine_options;
+pub mod engine_terminal;
 pub mod github;
 pub mod handoff;
 pub mod orchestrator;

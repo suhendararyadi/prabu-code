@@ -139,7 +139,7 @@ fn has_codex_oauth_auth(extra_env: &[(String, String)], prefix_dir: Option<&Path
     false
 }
 
-fn extract_mcp_result_text(item: &Value) -> String {
+pub fn extract_mcp_result_text(item: &Value) -> String {
     if let Some(err_msg) = item.pointer("/error/message").and_then(Value::as_str) {
         return err_msg.to_string();
     }

@@ -4,7 +4,7 @@ use prabu_box::{
 };
 use prabu_core::storage::back_up_daily;
 use prabu_core::{DbHandle, SessionStatus};
-use prabu_daemon::{claude_terminal, orchestrator, undo};
+use prabu_daemon::{blocked_calls, orchestrator, undo};
 use prabu_daemon::state::KNOWN_SECRET_KEYS;
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
@@ -13,8 +13,16 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.split_first() {
+        Some((first, command)) if first == blocked_calls::ARGUMENT => blocked_calls::run(command),
+        _ => serve(),
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -170,9 +178,7 @@ async fn main() -> Result<()> {
     let state_for_terminals = state.clone();
     tokio::spawn(async move {
         for session in state_for_terminals.db.list_sessions(None).await.unwrap_or_default() {
-            if let Err(e) = claude_terminal::sync(&state_for_terminals, &session.id).await {
-                tracing::warn!("could not read the Claude terminal of {}: {e:#}", session.id);
-            }
+            orchestrator::sync_terminal(&state_for_terminals, &session.id).await;
         }
     });
 

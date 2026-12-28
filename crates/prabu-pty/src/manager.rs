@@ -12,8 +12,11 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
+/// More than anyone presses between two looks at a terminal.
+const ENTERS_KEPT: usize = 32;
 const RING_CAPACITY: usize = 2 * 1024 * 1024; // 2 MiB scrollback replay buffer
 
 fn ptsname_lock() -> &'static Mutex<()> {
@@ -101,6 +104,7 @@ struct PtyInstance {
     ring: Mutex<VecDeque<u8>>,
     tx: broadcast::Sender<PtyBroadcast>,
     child: Mutex<Child>,
+    entered_at: Mutex<VecDeque<i64>>,
 }
 
 impl PtyInstance {
@@ -265,6 +269,7 @@ impl PtyManager {
             ring: Mutex::new(VecDeque::with_capacity(64 * 1024)),
             tx,
             child: Mutex::new(child),
+            entered_at: Mutex::new(VecDeque::new()),
         });
 
         self.instances.lock().unwrap().insert(id.clone(), instance.clone());
@@ -324,7 +329,20 @@ impl PtyManager {
         let mut w = inst.writer.lock().unwrap();
         w.write_all(data)?;
         w.flush()?;
+        if data.contains(&b'\r') || data.contains(&b'\n') {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let mut entered = inst.entered_at.lock().unwrap();
+            if entered.len() == ENTERS_KEPT {
+                entered.pop_front();
+            }
+            entered.push_back(now.as_millis() as i64);
+        }
         Ok(())
+    }
+
+    /// When Enter was last pressed in the terminal, in milliseconds since 1970, oldest first.
+    pub fn entered_at(&self, id: &str) -> Result<Vec<i64>> {
+        Ok(self.get_instance(id)?.entered_at.lock().unwrap().iter().copied().collect())
     }
 
     pub fn resize(&self, id: &str, rows: u16, cols: u16) -> Result<()> {

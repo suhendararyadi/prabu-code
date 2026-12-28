@@ -17,6 +17,7 @@ chrono.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+libc.workspace = true
 prabu-agents = { path = "../prabu-agents" }
 prabu-box = { path = "../prabu-box" }
 prabu-core = { path = "../prabu-core" }
@@ -24,6 +25,7 @@ prabu-pty = { path = "../prabu-pty" }
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -36,6 +38,5 @@ uuid.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
-libc.workspace = true
 tempfile = "3"
 reqwest.workspace = true

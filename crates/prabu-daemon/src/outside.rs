@@ -91,6 +91,10 @@ pub fn identity(path: &Path) -> Option<(u64, u64)> {
     path.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
 }
 
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || identity(a).is_some_and(|id| identity(b) == Some(id))
+}
+
 /// Repositories are searched as a whole, because a command rarely names each file it changes.
 /// Anywhere else only files that were named count.
 fn changed(events: &[CanonicalEvent], places: &Places) -> Vec<OutsideFolder> {

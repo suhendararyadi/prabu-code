@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 - **Agents See What Is Running**: with `prabu_process_list` an agent finds a server that is already there, also one from an earlier chat, instead of starting a second one on the same port. With `prabu_process_stop` it can stop servers of its own project, but no agents, terminals or programs of other projects.
+- **Terminals of OpenCode, AGY and Codex in Chat**: what you write there and what the agent does now appears in the chat, as it already did for Claude Code, so other agents and handoffs see it too. After `/new` or `/resume` in the terminal, chat goes on with that conversation.
+
+### Fixed
+- **Codex Terminal Closed at Once**: the current Codex looked for a background server that is not part of its download, and after that Android ended it for a system call that apps may not use. It now runs without that server, and goes on when Android refuses the call.
 
 ## [1.8.0] - 2026-12-28
 
