@@ -219,6 +219,8 @@ pub struct AppState {
     pub secrets: Arc<RwLock<HashMap<String, String>>>,
     pub previews: crate::preview::PreviewProxies,
     pub runs: SessionRuns,
+    /// Held while a project folder is copied or put back, by worktree id.
+    folder_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// Installs and removals that are running.
     pub package_jobs: Arc<AtomicUsize>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
@@ -266,6 +268,7 @@ impl AppState {
             secrets: Arc::new(RwLock::new(initial_secrets)),
             previews: Default::default(),
             runs: SessionRuns::default(),
+            folder_locks: Default::default(),
             package_jobs: Default::default(),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             max_workers: Arc::new(RwLock::new(max_workers.max(1))),
@@ -278,6 +281,10 @@ impl AppState {
 
     pub fn emit(&self, msg: WsBroadcast) {
         let _ = self.event_tx.send(msg);
+    }
+
+    pub fn folder_lock(&self, worktree_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.folder_locks.lock().unwrap().entry(worktree_id.to_string()).or_default().clone()
     }
 
     pub async fn secrets_snapshot(&self) -> HashMap<String, String> {

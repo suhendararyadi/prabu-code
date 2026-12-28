@@ -58,6 +58,25 @@ export interface Session {
   updated_at: string;
 }
 
+export interface FileChange {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  /** Lines added and removed. Both are 0 for binary files. */
+  added: number;
+  removed: number;
+}
+
+/** Files that differ after a turn, or after the user undid one. */
+export interface FilesChanged {
+  type: "files_changed";
+  before: string;
+  after: string;
+  /** The first files only, when there are very many. */
+  files: FileChange[];
+  file_count: number;
+  restored?: boolean;
+}
+
 export type CanonicalEventKind =
   | { type: "user_message"; text: string; terminal?: boolean }
   | { type: "assistant_message"; text: string }
@@ -81,7 +100,8 @@ export type CanonicalEventKind =
       summary: string;
     }
   | { type: "agent_message"; from_session_id: string; to_session_id: string; text: string }
-  | { type: "system_notice"; level: string; text: string };
+  | { type: "system_notice"; level: string; text: string }
+  | FilesChanged;
 
 export interface CanonicalEvent {
   id: string;
@@ -661,6 +681,17 @@ export const api = {
       body: JSON.stringify({ prompt, context_from: contextFrom }),
     }),
   cancelTurn: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}/cancel`, { method: "POST" }),
+  /** What going back to before a `files_changed` event would change now. */
+  undoPlan: (id: string, eventId: string) =>
+    req<{ files: FileChange[] }>(`/api/sessions/${id}/undo/${eventId}`),
+  undoRestore: (id: string, eventId: string) =>
+    req<{ ok: boolean; file_count: number }>(`/api/sessions/${id}/undo/${eventId}`, {
+      method: "POST",
+    }),
+  undoDiff: (id: string, eventId: string, path: string) =>
+    req<{ diff: string }>(
+      `/api/sessions/${id}/undo/${eventId}/diff?path=${encodeURIComponent(path)}`
+    ),
   spawnWorker: (
     parentId: string,
     body: {

@@ -1925,6 +1925,136 @@ code {
   gap: 8px;
 }
 
+/* Files changed in a turn */
+
+.changes-card {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.changes-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 4px;
+}
+
+.changes-toggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.changes-toggle svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.changes-counts {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.changes-counts .added { color: var(--diff-add-fg); }
+.changes-counts .removed { color: var(--diff-del-fg); }
+
+.changes-undone {
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.changes-confirm,
+.changes-files {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.changes-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.changes-confirm ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.changes-confirm .changes-path {
+  color: var(--text-primary);
+}
+
+.changes-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.changes-error,
+.changes-more {
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+
+.changes-error {
+  color: var(--danger-fg);
+}
+
+.changes-more {
+  color: var(--text-secondary);
+}
+
+.changes-files {
+  padding: 4px 0;
+}
+
+.changes-file {
+  width: 100%;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 12px;
+  text-align: left;
+}
+
+@media (hover: hover) {
+  .changes-file:hover {
+    background: var(--bg-hover);
+  }
+}
+
+.changes-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.changes-diff {
+  padding: 8px 12px;
+  background: var(--code-bg);
+}
+
 /* Notices & Inter-agent cards */
 
 .handoff-banner {
