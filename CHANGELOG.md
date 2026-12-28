@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-28
+
 ### Changed
 - **More Readable Text**: secondary and muted text has more contrast in the dark theme, and muted text in the light theme. All text colours now reach 4.5:1 on every background.
 
