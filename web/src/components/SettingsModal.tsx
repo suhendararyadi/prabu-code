@@ -557,9 +557,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <div className="engine-card-title">Updates</div>
                     <div className="engine-card-sub">
-                      App v{otaStatus?.app_version || info?.version || "1.7.0"} (build{" "}
+                      App v{otaStatus?.app_version || info?.version || "1.8.0"} (build{" "}
                       {otaStatus?.version_code ?? info?.version_code ?? 14}) · Web UI v
-                      {otaStatus?.web_version || info?.web_version || info?.version || "1.7.0"}
+                      {otaStatus?.web_version || info?.web_version || info?.version || "1.8.0"}
                       {otaStatus?.web_is_ota ? " (OTA)" : ""}
                     </div>
                   </div>
