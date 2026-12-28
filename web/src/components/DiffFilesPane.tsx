@@ -51,6 +51,7 @@ interface DiffFilesPaneProps {
   onQuoteToAgent: (snippet: string) => void;
   onStartIssueWorktree?: (issue: GithubIssue) => Promise<void> | void;
   onWorktreeChanged?: () => void;
+  onOpenTools?: () => void;
   onClose?: () => void;
 }
 
@@ -82,6 +83,7 @@ export const DiffFilesPane: React.FC<DiffFilesPaneProps> = ({
   onQuoteToAgent,
   onStartIssueWorktree,
   onWorktreeChanged,
+  onOpenTools,
   onClose,
 }) => {
   const [tab, setTab] = useState<"diff" | "files" | "board" | "issues">("diff");
@@ -107,6 +109,10 @@ export const DiffFilesPane: React.FC<DiffFilesPaneProps> = ({
 
   const [showNewBranch, setShowNewBranch] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
+
+  const [repoState, setRepoState] = useState<{ is_repo: boolean; git_installed: boolean } | null>(
+    null
+  );
 
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [fileQuery, setFileQuery] = useState("");
@@ -135,6 +141,14 @@ export const DiffFilesPane: React.FC<DiffFilesPaneProps> = ({
     if (!worktree) return;
     const targetFilter = filterPath === undefined ? diffFilterFile : filterPath;
     try {
+      const repo = await api.repoState(worktree.id);
+      setRepoState(repo);
+      if (!repo.is_repo) {
+        setStatusFiles([]);
+        setDiffText("");
+        onChangedCount?.(0);
+        return;
+      }
       const [st, d, br] = await Promise.all([
         api.gitStatus(worktree.id),
         api.gitDiff(worktree.id, targetFilter || undefined),
@@ -147,6 +161,17 @@ export const DiffFilesPane: React.FC<DiffFilesPaneProps> = ({
       onChangedCount?.(st.length);
     } catch {
       // ignore transient git errors on non-git dirs
+    }
+  };
+
+  const handleCreateRepo = async () => {
+    if (!worktree) return;
+    try {
+      await api.createRepo(worktree.id);
+      await refreshDiff(null);
+      onWorktreeChanged?.();
+    } catch (e: unknown) {
+      showBanner(e instanceof Error ? e.message : "Could not create the repository");
     }
   };
 
@@ -727,7 +752,27 @@ export const DiffFilesPane: React.FC<DiffFilesPaneProps> = ({
                 </div>
               )}
 
-              {diffLines.length === 0 ? (
+              {repoState && !repoState.is_repo ? (
+                <div className="muted-empty repo-missing">
+                  {repoState.git_installed ? (
+                    <>
+                      <span>
+                        This folder isn’t a Git repository yet, so changes can’t be tracked.
+                      </span>
+                      <button className="btn-sm btn-primary" onClick={() => void handleCreateRepo()}>
+                        <GitBranch size={13} /> Create repository
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span>Git isn’t installed, so changes can’t be tracked.</span>
+                      <button className="btn-sm btn-primary" onClick={onOpenTools}>
+                        <ArrowDownToLine size={13} /> Install Git
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : diffLines.length === 0 ? (
                 <div className="muted-empty">No uncommitted changes yet.</div>
               ) : (
                 <div className="diff-view">

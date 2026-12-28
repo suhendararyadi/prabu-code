@@ -1243,6 +1243,9 @@ pub async fn set_acp_option(
 }
 
 pub fn default_shell(prefix_dir: &Path) -> String {
+    if let Some(shell) = prabu_box::agent_shell(prefix_dir) {
+        return shell.to_string_lossy().to_string();
+    }
     for cand in [prefix_dir.join("bin/bash"), prefix_dir.join("bin/sh")] {
         if cand.exists() {
             return cand.to_string_lossy().to_string();
@@ -2214,6 +2217,7 @@ impl DaemonToolExecutor {
             }
             "prabu_git_diff" => {
                 let fp = args.get("file_path").and_then(Value::as_str);
+                git::require_repo(&wt_root)?;
                 let diff = git::unified_diff(&wt_root, fp)?;
                 Ok(diff)
             }

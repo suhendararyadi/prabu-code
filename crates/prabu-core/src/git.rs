@@ -42,6 +42,17 @@ pub fn is_git_repo(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Explains why there is no Git history for `path`, instead of leaving it at "no changes".
+pub fn require_repo(path: &Path) -> Result<()> {
+    if is_git_repo(path) {
+        return Ok(());
+    }
+    if !git_available() {
+        return Err(anyhow!("Git is not installed. Install it in Settings -> Tools."));
+    }
+    Err(anyhow!("{} is not a Git repository. Run `git init` there first.", path.display()))
+}
+
 pub fn init_repo(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)?;
     run_git(path, &["init", "-b", "main"]).or_else(|_| run_git(path, &["init"]))?;

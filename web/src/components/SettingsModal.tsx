@@ -4,11 +4,11 @@ import {
   ChevronRight,
   Cpu,
   Download,
-  Package,
   RefreshCw,
   SlidersHorizontal,
   TerminalSquare,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -17,7 +17,6 @@ import {
   BridgeConfig,
   DaemonInfo,
   deleteHostSecret,
-  InstalledPkg,
   installHostApk,
   NativeAgyStatus,
   NativeClaudeStatus,
@@ -26,15 +25,14 @@ import {
   OtaCheckResult,
   OtaProgressEvent,
   OtaStatus,
-  PkgPreset,
-  PkgRecord,
   reloadHostWebApp,
   saveHostSecret,
   ThemePreference,
 } from "../api/client";
 import { FLAGSHIP_ENGINE_IDS } from "../api/engines";
+import { PkgJob, ToolsPanel } from "./ToolsPanel";
 
-export type SettingsTab = "engines" | "packages" | "system";
+export type SettingsTab = "engines" | "tools" | "system";
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
@@ -43,6 +41,8 @@ interface SettingsModalProps {
   pkgDoneTick: number;
   onClose: () => void;
   pkgLogs: string[];
+  pkgJob: PkgJob | null;
+  onRunPkgJob: (label: string, start: () => Promise<unknown>) => void;
   onClearPkgLogs: () => void;
   onBridgesChanged: (list: BridgeConfig[]) => void;
   onStartNativeClaudeSession: () => Promise<void>;
@@ -83,6 +83,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   pkgDoneTick,
   onClose,
   pkgLogs,
+  pkgJob,
+  onRunPkgJob,
   onClearPkgLogs,
   onBridgesChanged,
   onStartNativeClaudeSession,
@@ -115,10 +117,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [secretMsg, setSecretMsg] = useState("");
   const [secretErr, setSecretErr] = useState("");
 
-  const [presets, setPresets] = useState<PkgPreset[]>([]);
-  const [installed, setInstalled] = useState<InstalledPkg[]>([]);
-  const [searchQ, setSearchQ] = useState("");
-  const [searchResults, setSearchResults] = useState<PkgRecord[]>([]);
   const [pkgMsg, setPkgMsg] = useState("");
 
   const [bridges, setBridges] = useState<BridgeConfig[]>([]);
@@ -259,10 +257,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const loadAll = async () => {
     try {
-      const [i, sec, cat, br, set, cn, ag, cx, engs] = await Promise.all([
+      const [i, sec, br, set, cn, ag, cx, engs] = await Promise.all([
         api.getInfo(),
         api.getSecrets(),
-        api.pkgCatalog(),
         api.listBridges(),
         api.getSettings(),
         api.getNativeClaudeStatus(),
@@ -272,8 +269,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ]);
       setInfo(i);
       setSecretsStatus(sec);
-      setPresets(cat.presets);
-      setInstalled(cat.installed);
       setBridges(br);
       setMaxWorkers(set.max_workers);
       if (set.permission_profile) {
@@ -384,16 +379,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const handlePkgUpdate = async () => {
-    setPkgMsg("Updating package index…");
-    try {
-      const res = await api.pkgUpdate();
-      setPkgMsg(`Indexed ${res.packages_indexed} ARM64 packages.`);
-    } catch (e: unknown) {
-      setPkgMsg(e instanceof Error ? e.message : "Update failed");
-    }
-  };
-
   const handlePkgInstall = async (pkgs: string[]) => {
     onClearPkgLogs();
     setPkgMsg(`Installing ${pkgs.join(", ")}…`);
@@ -401,14 +386,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await api.pkgInstall(pkgs);
     } catch (e: unknown) {
       setPkgMsg(e instanceof Error ? e.message : "Install failed");
-    }
-  };
-
-  const handlePkgSearch = async () => {
-    try {
-      setSearchResults(await api.pkgSearch(searchQ));
-    } catch (e: unknown) {
-      setPkgMsg(e instanceof Error ? e.message : "Search failed (update index first)");
     }
   };
 
@@ -510,10 +487,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <SlidersHorizontal size={14} /> Engines
           </button>
           <button
-            className={tab === "packages" ? "active" : ""}
-            onClick={() => setTab("packages")}
+            className={tab === "tools" ? "active" : ""}
+            onClick={() => setTab("tools")}
           >
-            <Package size={14} /> Packages
+            <Wrench size={14} /> Tools
           </button>
           <button
             className={tab === "system" ? "active" : ""}
@@ -1027,73 +1004,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           ); })()}
 
-          {tab === "packages" && (
-            <div className="settings-stack">
-              <p className="modal-desc">
-                Native ARM64 packages rewritten for <code>com.prb.cc</code>.
-              </p>
-              <div className="pkg-toolbar">
-                <button className="btn-sm btn-secondary" onClick={handlePkgUpdate}>
-                  <RefreshCw size={13} /> Update Index
-                </button>
-                <div className="pkg-search">
-                  <input
-                    placeholder="Search packages…"
-                    value={searchQ}
-                    onChange={(e) => setSearchQ(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && handlePkgSearch()}
-                  />
-                  <button className="btn-sm btn-primary" onClick={handlePkgSearch}>
-                    Search
-                  </button>
-                </div>
-              </div>
-              {pkgMsg && <div className="inspector-banner">{pkgMsg}</div>}
-
-              <div className="preset-grid">
-                {presets.filter((p) => p.name !== "opencode").map((p) => {
-                  const isInst = installed.some((i) => i.package === p.name);
-                  return (
-                    <div key={p.name} className="preset-card">
-                      <div>
-                        <div className="mono preset-name">{p.name}</div>
-                        <div className="preset-desc">{p.description}</div>
-                      </div>
-                      <button
-                        className={`btn-sm ${isInst ? "btn-secondary" : "btn-primary"}`}
-                        onClick={() => handlePkgInstall([p.name])}
-                      >
-                        <Download size={12} /> {isInst ? "Reinstall" : "Install"}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {searchResults.length > 0 && (
-                <div className="settings-group">
-                  {searchResults.slice(0, 15).map((r) => (
-                    <div key={r.package} className="provider-row compact">
-                      <div>
-                        <span className="mono">{r.package}</span>{" "}
-                        <span className="muted-label">{r.version}</span>
-                        <div className="preset-desc">{r.description}</div>
-                      </div>
-                      <button
-                        className="btn-sm btn-primary"
-                        onClick={() => handlePkgInstall([r.package])}
-                      >
-                        Install
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {pkgLogs.length > 0 && (
-                <pre className="pkg-log-box">{pkgLogs.join("\n")}</pre>
-              )}
-            </div>
+          {tab === "tools" && (
+            <ToolsPanel job={pkgJob} logs={pkgLogs} doneTick={pkgDoneTick} onRun={onRunPkgJob} />
           )}
 
           {tab === "system" && (

@@ -14,7 +14,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
-use prabu_box::{PkgManager, PRESETS};
+use prabu_box::{inspect_tools, InstallMode, PkgManager, PRESETS};
 use prabu_core::{
     board, git, AgentKind, BridgeConfig, BridgeKind, Project, Session, SessionStatus, Worktree,
 };
@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
@@ -110,6 +111,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/worktrees/:id/file", get(read_file).put(write_file))
         .route("/api/worktrees/:id/status", get(git_status))
         .route("/api/worktrees/:id/diff", get(git_diff))
+        .route("/api/worktrees/:id/repo", get(repo_state).post(create_repo))
         .route("/api/worktrees/:id/commit", post(git_commit))
         .route("/api/worktrees/:id/merge", post(git_merge))
         .route("/api/worktrees/:id/stage", post(git_stage))
@@ -186,6 +188,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/pkg/search", get(pkg_search))
         .route("/api/pkg/update", post(pkg_update))
         .route("/api/pkg/install", post(pkg_install))
+        .route("/api/pkg/upgrade", post(pkg_upgrade))
+        .route("/api/pkg/remove", post(pkg_remove))
         // WebSockets
         .route("/ws/events", get(ws_events))
         .route("/ws/pty/:id", get(ws_pty))
@@ -593,8 +597,58 @@ async fn git_diff(
     let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
         return err_resp(StatusCode::NOT_FOUND, "worktree not found");
     };
-    match git::unified_diff(std::path::Path::new(&wt.path), q.file.as_deref()) {
+    let path = std::path::Path::new(&wt.path);
+    if let Err(e) = git::require_repo(path) {
+        return Json(json!({ "diff": "", "note": e.to_string() })).into_response();
+    }
+    match git::unified_diff(path, q.file.as_deref()) {
         Ok(diff) => Json(json!({ "diff": diff })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Whether the folder can show changes at all, and if not, what is missing.
+async fn repo_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    let is_repo = git::is_git_repo(std::path::Path::new(&wt.path));
+    Json(json!({
+        "is_repo": is_repo,
+        "git_installed": is_repo || git::git_available(),
+    }))
+    .into_response()
+}
+
+async fn create_repo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(wt_id): AxumPath<String>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let Some(wt) = state.db.get_worktree(wt_id).await.ok().flatten() else {
+        return err_resp(StatusCode::NOT_FOUND, "worktree not found");
+    };
+    let path = std::path::Path::new(&wt.path);
+    if !git::is_git_repo(path) {
+        if let Err(e) = git::init_repo(path) {
+            return err_resp(StatusCode::BAD_REQUEST, e);
+        }
+    }
+    let branch = git::current_branch(path).unwrap_or_else(|_| "main".into());
+    match state.db.set_project_git(wt.project_id, branch).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -2218,50 +2272,11 @@ async fn install_claude_native(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    let job_id = Uuid::new_v4().to_string();
-    let job_id_c = job_id.clone();
-    let state_c = state.clone();
-    tokio::spawn(async move {
-        let state_log = state_c.clone();
-        let jid = job_id_c.clone();
-        let res = prabu_box::install_official_claude_native(
-            &state_c.prefix_dir,
-            &state_c.target_pkg,
-            None,
-            None,
-            move |line| {
-                state_log.emit(WsBroadcast::PkgLog {
-                    job_id: jid.clone(),
-                    line,
-                    done: false,
-                    error: None,
-                });
-            },
-        )
-        .await;
-        match res {
-            Ok(installed) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!(
-                        "Done. Official Claude Code {} ready at {}",
-                        installed.version, installed.wrapper_path
-                    ),
-                    done: true,
-                    error: None,
-                });
-            }
-            Err(e) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!("Claude Code download failed: {e:#}"),
-                    done: true,
-                    error: Some(format!("{e:#}")),
-                });
-            }
-        }
-    });
-    (StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))).into_response()
+    let (prefix, pkg) = (state.prefix_dir.clone(), state.target_pkg);
+    start_pkg_job(state, move |log| async move {
+        let done = prabu_box::install_official_claude_native(&prefix, &pkg, None, None, log).await?;
+        Ok(format!("Done. Official Claude Code {} ready at {}", done.version, done.wrapper_path))
+    })
 }
 
 async fn get_agy_native_status(
@@ -2283,50 +2298,11 @@ async fn install_agy_native(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    let job_id = Uuid::new_v4().to_string();
-    let job_id_c = job_id.clone();
-    let state_c = state.clone();
-    tokio::spawn(async move {
-        let state_log = state_c.clone();
-        let jid = job_id_c.clone();
-        let res = prabu_box::install_official_agy_native(
-            &state_c.prefix_dir,
-            &state_c.target_pkg,
-            None,
-            None,
-            move |line| {
-                state_log.emit(WsBroadcast::PkgLog {
-                    job_id: jid.clone(),
-                    line,
-                    done: false,
-                    error: None,
-                });
-            },
-        )
-        .await;
-        match res {
-            Ok(installed) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!(
-                        "Done. AGY CLI {} ready at {}",
-                        installed.version, installed.wrapper_path
-                    ),
-                    done: true,
-                    error: None,
-                });
-            }
-            Err(e) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!("AGY CLI download failed: {e:#}"),
-                    done: true,
-                    error: Some(format!("{e:#}")),
-                });
-            }
-        }
-    });
-    (StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))).into_response()
+    let (prefix, pkg) = (state.prefix_dir.clone(), state.target_pkg);
+    start_pkg_job(state, move |log| async move {
+        let done = prabu_box::install_official_agy_native(&prefix, &pkg, None, None, log).await?;
+        Ok(format!("Done. AGY CLI {} ready at {}", done.version, done.wrapper_path))
+    })
 }
 
 async fn get_codex_native_status(
@@ -2348,50 +2324,11 @@ async fn install_codex_native(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    let job_id = Uuid::new_v4().to_string();
-    let job_id_c = job_id.clone();
-    let state_c = state.clone();
-    tokio::spawn(async move {
-        let state_log = state_c.clone();
-        let jid = job_id_c.clone();
-        let res = prabu_box::install_official_codex_native(
-            &state_c.prefix_dir,
-            &state_c.target_pkg,
-            None,
-            None,
-            move |line| {
-                state_log.emit(WsBroadcast::PkgLog {
-                    job_id: jid.clone(),
-                    line,
-                    done: false,
-                    error: None,
-                });
-            },
-        )
-        .await;
-        match res {
-            Ok(installed) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!(
-                        "Done. Codex CLI {} ready at {}",
-                        installed.version, installed.wrapper_path
-                    ),
-                    done: true,
-                    error: None,
-                });
-            }
-            Err(e) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!("Codex CLI download failed: {e:#}"),
-                    done: true,
-                    error: Some(format!("{e:#}")),
-                });
-            }
-        }
-    });
-    (StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))).into_response()
+    let (prefix, pkg) = (state.prefix_dir.clone(), state.target_pkg);
+    start_pkg_job(state, move |log| async move {
+        let done = prabu_box::install_official_codex_native(&prefix, &pkg, None, None, log).await?;
+        Ok(format!("Done. Codex CLI {} ready at {}", done.version, done.wrapper_path))
+    })
 }
 
 async fn get_engines_status(
@@ -2418,49 +2355,11 @@ async fn install_engine_handler(
     if !prabu_box::is_known_engine_id(&id) {
         return err_resp(StatusCode::BAD_REQUEST, format!("unknown engine id: {id}"));
     }
-    let job_id = Uuid::new_v4().to_string();
-    let job_id_c = job_id.clone();
-    let state_c = state.clone();
-    tokio::spawn(async move {
-        let state_log = state_c.clone();
-        let jid = job_id_c.clone();
-        let res = prabu_box::install_native_engine_by_id(
-            &id,
-            &state_c.prefix_dir,
-            &state_c.target_pkg,
-            move |line| {
-                state_log.emit(WsBroadcast::PkgLog {
-                    job_id: jid.clone(),
-                    line,
-                    done: false,
-                    error: None,
-                });
-            },
-        )
-        .await;
-        match res {
-            Ok(installed) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!(
-                        "Done. {} {} ready ({})",
-                        installed.id, installed.version, installed.detail
-                    ),
-                    done: true,
-                    error: None,
-                });
-            }
-            Err(e) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!("{id} install failed: {e:#}"),
-                    done: true,
-                    error: Some(format!("{e:#}")),
-                });
-            }
-        }
-    });
-    (StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))).into_response()
+    let (prefix, pkg) = (state.prefix_dir.clone(), state.target_pkg);
+    start_pkg_job(state, move |log| async move {
+        let done = prabu_box::install_native_engine_by_id(&id, &prefix, &pkg, log).await?;
+        Ok(format!("Done. {} {} ready ({})", done.id, done.version, done.detail))
+    })
 }
 
 #[derive(Deserialize)]
@@ -2997,6 +2896,14 @@ async fn download_ota_apk(
 
 // ---- Packages (prabu-box) ----
 
+fn package_manager(state: &AppState) -> PkgManager {
+    PkgManager::new(
+        state.prefix_dir.clone(),
+        state.target_pkg,
+        std::env::var("PRABU_TERMUX_REPO").ok(),
+    )
+}
+
 async fn pkg_catalog(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3005,21 +2912,32 @@ async fn pkg_catalog(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    let mgr = PkgManager::new(
-        state.prefix_dir.clone(),
-        state.target_pkg,
-        std::env::var("PRABU_TERMUX_REPO").ok(),
-    );
-    let presets: Vec<Value> = PRESETS
-        .iter()
-        .map(|(n, d)| json!({ "name": n, "description": d }))
-        .collect();
-    Json(json!({
-        "presets": presets,
-        "installed": mgr.list_installed(),
-        "prefix_dir": state.prefix_dir,
-    }))
-    .into_response()
+    let manager = package_manager(&state);
+    let catalog = tokio::task::spawn_blocking(move || {
+        let index = manager.load_index_map().unwrap_or_default();
+        let presets: Vec<Value> = PRESETS
+            .iter()
+            .map(|(n, d)| json!({ "name": n, "description": d }))
+            .collect();
+        let outdated: Vec<Value> = manager
+            .outdated(&index)
+            .into_iter()
+            .map(|(package, from, to)| json!({ "package": package, "from": from, "to": to }))
+            .collect();
+        json!({
+            "presets": presets,
+            "installed": manager.list_installed(),
+            "prefix_dir": manager.prefix,
+            "tools": inspect_tools(&manager, &index),
+            "outdated": outdated,
+            "index_age_secs": manager.index_age().map(|age| age.as_secs()),
+        })
+    })
+    .await;
+    match catalog {
+        Ok(catalog) => Json(catalog).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 async fn pkg_search(
@@ -3030,12 +2948,7 @@ async fn pkg_search(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    let mgr = PkgManager::new(
-        state.prefix_dir.clone(),
-        state.target_pkg,
-        std::env::var("PRABU_TERMUX_REPO").ok(),
-    );
-    match mgr.search(q.q.as_deref().unwrap_or("")) {
+    match package_manager(&state).search(q.q.as_deref().unwrap_or("")) {
         Ok(list) => Json(list).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
@@ -3049,19 +2962,22 @@ async fn pkg_update(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
-    let mgr = PkgManager::new(
-        state.prefix_dir.clone(),
-        state.target_pkg,
-        std::env::var("PRABU_TERMUX_REPO").ok(),
-    );
-    match mgr.update().await {
+    match package_manager(&state).update().await {
         Ok(count) => Json(json!({ "ok": true, "packages_indexed": count })).into_response(),
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
 }
 
 #[derive(Deserialize)]
 struct PkgInstallBody {
+    packages: Vec<String>,
+    /// Write the packages again even when they are current.
+    #[serde(default)]
+    reinstall: bool,
+}
+
+#[derive(Deserialize)]
+struct PkgRemoveBody {
     packages: Vec<String>,
 }
 
@@ -3077,45 +2993,81 @@ async fn pkg_install(
     if body.packages.is_empty() {
         return err_resp(StatusCode::BAD_REQUEST, "packages list is empty");
     }
+    let mode = if body.reinstall { InstallMode::Reinstall } else { InstallMode::Latest };
+    let manager = package_manager(&state);
+    start_pkg_job(state, |log| async move {
+        let done = manager.install(&body.packages, mode, log).await?;
+        Ok(pkg_summary("Installed", done.len()))
+    })
+}
+
+async fn pkg_upgrade(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    let manager = package_manager(&state);
+    start_pkg_job(state, |log| async move {
+        let done = manager.upgrade(log).await?;
+        Ok(pkg_summary("Updated", done.len()))
+    })
+}
+
+async fn pkg_remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<PkgRemoveBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    if body.packages.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "packages list is empty");
+    }
+    let manager = package_manager(&state);
+    start_pkg_job(state, |log| async move {
+        let gone = manager.remove(&body.packages, log).await?;
+        Ok(pkg_summary("Removed", gone.len()))
+    })
+}
+
+fn pkg_summary(action: &str, count: usize) -> String {
+    match count {
+        0 => "Done. Nothing had to change.".into(),
+        1 => format!("Done. {action} 1 package."),
+        _ => format!("Done. {action} {count} packages."),
+    }
+}
+
+type PkgLogFn = Box<dyn FnMut(String) + Send>;
+
+/// Runs an install or removal in the background. Its output and its end arrive as `pkg_log` events.
+fn start_pkg_job<F, Fut>(state: AppState, job: F) -> Response
+where
+    F: FnOnce(PkgLogFn) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<String>> + Send + 'static,
+{
     let job_id = Uuid::new_v4().to_string();
-    let job_id_c = job_id.clone();
-    let state_c = state.clone();
-    let pkgs = body.packages;
+    let jobs = state.package_jobs.clone();
+    let emit = {
+        let job_id = job_id.clone();
+        move |line: String, done: bool, error: Option<String>| {
+            state.emit(WsBroadcast::PkgLog { job_id: job_id.clone(), line, done, error });
+        }
+    };
+    let log = emit.clone();
+    let running = tokio::spawn(job(Box::new(move |line| log(line, false, None))));
     tokio::spawn(async move {
-        let mgr = PkgManager::new(
-            state_c.prefix_dir.clone(),
-            state_c.target_pkg,
-            std::env::var("PRABU_TERMUX_REPO").ok(),
-        );
-        let state_log = state_c.clone();
-        let jid = job_id_c.clone();
-        let res = mgr
-            .install(&pkgs, move |line| {
-                state_log.emit(WsBroadcast::PkgLog {
-                    job_id: jid.clone(),
-                    line,
-                    done: false,
-                    error: None,
-                });
-            })
-            .await;
-        match res {
-            Ok(installed) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!("Done. Installed {} package(s).", installed.len()),
-                    done: true,
-                    error: None,
-                });
-            }
-            Err(e) => {
-                state_c.emit(WsBroadcast::PkgLog {
-                    job_id: job_id_c,
-                    line: format!("Install failed: {e:#}"),
-                    done: true,
-                    error: Some(format!("{e:#}")),
-                });
-            }
+        jobs.fetch_add(1, Ordering::Relaxed);
+        let result = running.await.unwrap_or_else(|crash| Err(crash.into()));
+        jobs.fetch_sub(1, Ordering::Relaxed);
+        match result {
+            Ok(summary) => emit(summary, true, None),
+            Err(e) => emit(format!("Failed: {e:#}"), true, Some(format!("{e:#}"))),
         }
     });
     (StatusCode::ACCEPTED, Json(json!({ "job_id": job_id }))).into_response()

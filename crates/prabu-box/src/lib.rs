@@ -4,6 +4,8 @@ pub mod codex_native;
 pub mod engines;
 pub mod pkg;
 pub mod prefix;
+pub mod shell;
+pub mod tools;
 
 pub use agy_native::{
     detect_agy_platform, inspect_native_agy_status, install_official_agy_native,
@@ -25,9 +27,11 @@ pub use engines::{
     KILO_RELEASES_BASE,
 };
 pub use pkg::{
-    bootstrap_prefix, ensure_dns_files, InstalledPackage, PackageRecord, PkgManager,
+    bootstrap_prefix, ensure_dns_files, InstallMode, InstalledPackage, PackageRecord, PkgManager,
     DEFAULT_GLIBC_REPO, DEFAULT_TERMUX_REPO, PRESETS,
 };
 pub use prefix::{
     fix_tree_paths, parse_target_pkg, rewrite_bytes_in_place, DEFAULT_PRABU_PKG, TERMUX_PKG,
 };
+pub use shell::agent_shell;
+pub use tools::{inspect_tools, ToolStatus};

@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch, OwnedMutexGuard, RwLock};
@@ -219,6 +219,8 @@ pub struct AppState {
     pub secrets: Arc<RwLock<HashMap<String, String>>>,
     pub previews: crate::preview::PreviewProxies,
     pub runs: SessionRuns,
+    /// Installs and removals that are running.
+    pub package_jobs: Arc<AtomicUsize>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
     pub max_workers: Arc<RwLock<usize>>,
     pub acp: prabu_agents::AcpManager,
@@ -264,6 +266,7 @@ impl AppState {
             secrets: Arc::new(RwLock::new(initial_secrets)),
             previews: Default::default(),
             runs: SessionRuns::default(),
+            package_jobs: Default::default(),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             max_workers: Arc::new(RwLock::new(max_workers.max(1))),
             acp: prabu_agents::AcpManager::new(),
@@ -358,6 +361,10 @@ impl AppState {
             "XDG_CACHE_HOME".into(),
             home_path.join(".cache").to_string_lossy().to_string(),
         ));
+
+        if let Some(shell) = prabu_box::agent_shell(&self.prefix_dir) {
+            env.push(("SHELL".into(), shell.to_string_lossy().to_string()));
+        }
 
         let lib_dir = self.prefix_dir.join("lib");
         if lib_dir.exists() {

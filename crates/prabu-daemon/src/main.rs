@@ -9,6 +9,7 @@ use prabu_daemon::state::KNOWN_SECRET_KEYS;
 use prabu_daemon::{build_router, AppState, AuthState, WsBroadcast};
 use prabu_pty::PtyManager;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -222,7 +223,9 @@ async fn main() -> Result<()> {
             let check_activity = |st: &AppState, last: &mut Option<(bool, usize, usize)>| {
                 let active_workers = st.active_turn_count();
                 let active_ptys = st.pty.active_count();
-                let working = active_workers > 0 || active_ptys > 0;
+                // An install has to keep going while the screen is off, too.
+                let installing = st.package_jobs.load(Ordering::Relaxed) > 0;
+                let working = active_workers > 0 || active_ptys > 0 || installing;
                 let cur = (working, active_workers, active_ptys);
                 if *last != Some(cur) {
                     *last = Some(cur);

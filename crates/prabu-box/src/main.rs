@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Result};
 use prabu_box::{
-    bootstrap_prefix, fix_tree_paths, install_official_claude_native, parse_target_pkg, PkgManager,
-    DEFAULT_PRABU_PKG, PRESETS,
+    bootstrap_prefix, fix_tree_paths, install_official_claude_native, parse_target_pkg,
+    InstallMode, PkgManager, DEFAULT_PRABU_PKG, PRESETS,
 };
 use std::path::PathBuf;
 
@@ -87,14 +87,17 @@ async fn main() -> Result<()> {
                 println!("{:<22} {:<16} {}", rec.package, rec.version, rec.description);
             }
         }
-        "install" => {
-            let pkgs: Vec<String> = rest[1..].to_vec();
-            if pkgs.is_empty() {
-                return Err(anyhow!("usage: pkg install <pkg...>"));
-            }
-            mgr.install(&pkgs, |line| println!("{line}")).await?;
+        "install" | "reinstall" => {
+            let mode = if sub == "install" { InstallMode::Latest } else { InstallMode::Reinstall };
+            mgr.install(&package_args(&rest)?, mode, |line| println!("{line}")).await?;
         }
-        "list" => {
+        "upgrade" => {
+            mgr.upgrade(|line| println!("{line}")).await?;
+        }
+        "remove" | "uninstall" => {
+            mgr.remove(&package_args(&rest)?, |line| println!("{line}")).await?;
+        }
+        "list" | "list-installed" => {
             for item in mgr.list_installed() {
                 println!(
                     "{:<22} {:<16} ({} files)",
@@ -110,6 +113,15 @@ async fn main() -> Result<()> {
         _ => print_usage(),
     }
     Ok(())
+}
+
+/// The package names after the subcommand. Termux's own `pkg` takes `-y`, so accept it.
+fn package_args(rest: &[String]) -> Result<Vec<String>> {
+    let names: Vec<String> = rest[1..].iter().filter(|a| *a != "-y").cloned().collect();
+    if names.is_empty() {
+        return Err(anyhow!("usage: pkg {} <package...>", rest[0]));
+    }
+    Ok(names)
 }
 
 async fn handle_non_pkg(args: &[String]) -> Result<()> {
@@ -199,6 +211,9 @@ fn print_usage() {
            prabu-box pkg update\n\
            prabu-box pkg search <query>\n\
            prabu-box pkg install <pkg...>\n\
+           prabu-box pkg reinstall <pkg...>\n\
+           prabu-box pkg upgrade\n\
+           prabu-box pkg remove <pkg...>\n\
            prabu-box pkg list\n\
            prabu-box pkg presets\n\
            prabu-box claude-install [--prefix <dir>] [--pkg com.prb.cc]\n\
