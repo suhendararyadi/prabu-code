@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-28
+
 ### Security
 - **Preview Kept Apart From the App**: a page shown in Preview ran with the app's own address, so any script on it could read the daemon token and use every feature. Each previewed server now gets a port of its own, which the browser treats as another site. Pages can only send an element to the chat while Design Mode is on.
 - **Token No Longer in a Cookie**: browsers send cookies to every port, so local dev servers received the daemon token. The cookie now only opens images attached to chats, and the token itself is no longer accepted from cookies.
