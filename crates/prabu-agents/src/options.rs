@@ -305,7 +305,7 @@ fn parse_codex_models(models: &Value) -> Option<OptionList> {
 }
 
 /// Shows the default as the model it stands for.
-fn label_default(choices: &mut [OptionChoice]) {
+pub(crate) fn label_default(choices: &mut [OptionChoice]) {
     let Some(resolved) = choices.iter().find(|c| c.value.is_empty()).map(|c| c.resolved.clone())
     else {
         return;
@@ -319,7 +319,7 @@ fn label_default(choices: &mut [OptionChoice]) {
     }
 }
 
-fn strings(value: &Value) -> Vec<String> {
+pub(crate) fn strings(value: &Value) -> Vec<String> {
     value.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
 }
 
