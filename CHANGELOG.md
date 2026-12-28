@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-28
+
 ### Added
 - **API Keys Tab**: Settings shows for every key which engines can use it, whether they are installed, and starts a chat with one of them. Engines that only receive a key are named separately. An error about a missing key opens that key.
 - **Changes Outside the Project**: when an agent changes files in another folder, the chat now names the folder and the files, says that Undo does not cover them, and offers to open a Git repository as a project of its own. Deleted files and changes made in a terminal are not listed.

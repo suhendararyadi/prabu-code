@@ -946,7 +946,7 @@ dependencies = [
 
 [[package]]
 name = "prabu-agents"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "prabu-box"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "ar",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "prabu-core"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "prabu-daemon"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "prabu-mcp"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "reqwest",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "prabu-pty"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "libc",
