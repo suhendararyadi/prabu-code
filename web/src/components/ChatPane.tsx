@@ -27,8 +27,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  AcpOptionChoice,
-  AcpSessionInfo,
   AgentKind,
   agentLabel,
   api,
@@ -41,7 +39,9 @@ import {
   Session,
 } from "../api/client";
 import { engineSpecForKind, isAcpAgentKind, NATIVE_ENGINE_SPECS } from "../api/engines";
-import { BottomSheet, SheetOptionRow, SheetSectionLabel } from "./BottomSheet";
+import { BottomSheet, SheetOptionRow } from "./BottomSheet";
+import { useEngineOptions } from "./engineOptions";
+import { ModelPicker, ModePicker } from "./ModelPicker";
 import { DiffLines, isDiffText, MarkdownBody, stripAnsi } from "./MarkdownBody";
 
 interface SlashCommandItem {
@@ -63,64 +63,18 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: "/clear", label: "New chat", desc: "Start a fresh session" },
 ];
 
-const DIRECT_MODEL_PRESETS: Record<string, string[]> = {
-  anthropic: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
-  gemini: ["gemini-2.5-pro", "gemini-2.5-flash"],
-  openai: ["gpt-4.1", "gpt-4o", "o3-mini"],
-  openrouter: ["anthropic/claude-sonnet-4", "google/gemini-2.5-pro", "openai/gpt-4.1"],
-  ollama: ["qwen2.5-coder:7b", "llama3.2", "deepseek-r1:7b"],
-  mock: ["mock-v1"],
-};
-
-const DIRECT_PROVIDERS = [
-  { id: "anthropic", label: "Anthropic", desc: "Claude API" },
-  { id: "gemini", label: "Google Gemini", desc: "Gemini API" },
-  { id: "openai", label: "OpenAI", desc: "GPT & o-series API" },
-  { id: "openrouter", label: "OpenRouter", desc: "Multi-provider API" },
-  { id: "ollama", label: "Ollama", desc: "Local model server" },
-  { id: "mock", label: "Mock", desc: "Offline test engine" },
-];
-
-const CODEX_MODEL_PRESETS = ["gpt-5.4", "gpt-5.3-codex", "o3"];
-const CLAUDE_MODELS = [
-  { id: "", label: "Default", desc: "Recommended by Claude Code" },
-  { id: "opus", label: "opus", desc: "Deep reasoning & complex edits" },
-  { id: "sonnet", label: "sonnet", desc: "Balanced speed & quality" },
-  { id: "haiku", label: "haiku", desc: "Fast & lightweight" },
-];
-const CLAUDE_MODES = [
-  { id: "acceptEdits", label: "Accept Edits", desc: "Auto-apply file edits, prompt on risky actions" },
-  { id: "auto", label: "Auto", desc: "Automatic tool execution" },
-  { id: "plan", label: "Plan", desc: "Analyze and plan before editing" },
-  { id: "bypassPermissions", label: "Bypass", desc: "Skip all permission prompts" },
-];
-const CODEX_SANDBOXES = [
-  { id: "danger-full-access", label: "Full Access", desc: "Unrestricted filesystem & commands" },
-  { id: "workspace-write", label: "Workspace", desc: "Write inside project workspace" },
-  { id: "read-only", label: "Read Only", desc: "Inspect without modifying files" },
-];
-const CODEX_EFFORTS = [
-  { id: "", label: "Default" },
-  { id: "low", label: "Low" },
-  { id: "medium", label: "Medium" },
-  { id: "high", label: "High" },
-  { id: "xhigh", label: "Max" },
-];
-
 type ComposerSheet =
   | null
   | { kind: "actions" }
   | { kind: "context" }
   | { kind: "project" }
   | { kind: "quick_agent" }
-  | { kind: "claude_model" }
-  | { kind: "claude_mode" }
-  | { kind: "codex_model" }
-  | { kind: "codex_mode" }
-  | { kind: "direct_model" }
-  | { kind: "acp_option"; configId: string };
+  | { kind: "model" }
+  | { kind: "mode" };
 
 interface ChatPaneProps {
+  /** Whether the chat is on screen, rather than only the terminal. */
+  visible: boolean;
   session: Session | null;
   projects: Project[];
   activeProject: Project | null;
@@ -134,7 +88,7 @@ interface ChatPaneProps {
   onSelectQuickAgent: (kind: AgentKind) => void;
   onSelectProject: (id: string) => void;
   onNewProject: () => void;
-  onQuickStartPrompt: (prompt: string, agentOverride?: AgentKind) => Promise<void>;
+  onQuickStartPrompt: (prompt: string, agentOverride?: AgentKind, mode?: string) => Promise<void>;
   onRegisterOverlayCloser: (fn: (() => boolean) | null) => void;
   onOpenInspector: () => void;
   onOpenAdvancedNewSession: () => void;
@@ -143,26 +97,11 @@ interface ChatPaneProps {
   composerDraft: string;
   streamingText: string;
   streamingThinking: string;
-  claudeMode: string;
-  codexSandbox: string;
-  codexEffort: string;
   nativeClaudeInstalled: boolean;
   opencodeAvailable: boolean;
   nativeAgyInstalled: boolean;
   nativeCodexInstalled: boolean;
   engines?: NativeEngineStatus[];
-  acpInfo: AcpSessionInfo | null;
-  acpLoading: boolean;
-  acpError: string | null;
-  onSelectAcpOption: (configId: string, value: string) => void;
-  onRefreshAcpOptions: () => void;
-  onUpdateDirectModel: (provider: string, model: string) => void;
-  onUpdateClaudeConfig: (cfg: { model?: string; claude_mode?: string }) => void;
-  onUpdateCodexConfig: (cfg: {
-    model?: string;
-    codex_sandbox?: string;
-    codex_effort?: string;
-  }) => void;
   onOpenClaudeSettings: () => void;
   onComposerDraftChange: (val: string) => void;
   onSendPrompt: (text: string, contextFrom?: string) => void;
@@ -180,33 +119,11 @@ interface ChatPaneProps {
   onCopyNotice?: (msg: string) => void;
 }
 
-function shortPillLabel(raw: string, max = 18): string {
-  const s = (raw || "").trim();
-  if (s.length <= max) return s;
-  return `${s.slice(0, max - 1)}…`;
-}
-
 function shortQuickName(kind: AgentKind): string {
   const spec = engineSpecForKind(kind);
   if (spec) return spec.shortLabel;
   if (kind === "direct_llm") return "Direct";
   return agentLabel(kind);
-}
-
-function groupChoices(options: AcpOptionChoice[]): Array<{ group: string; items: AcpOptionChoice[] }> {
-  const buckets: Array<{ group: string; items: AcpOptionChoice[] }> = [];
-  const idxMap = new Map<string, number>();
-  for (const opt of options) {
-    const key = opt.group || "";
-    const existingIdx = idxMap.get(key);
-    if (existingIdx !== undefined) {
-      buckets[existingIdx].items.push(opt);
-    } else {
-      idxMap.set(key, buckets.length);
-      buckets.push({ group: key, items: [opt] });
-    }
-  }
-  return buckets;
 }
 
 function isGenericToolLabel(label: string): boolean {
@@ -594,6 +511,7 @@ const AssistantMessageBubble = React.memo<AssistantMessageBubbleProps>(
 AssistantMessageBubble.displayName = "AssistantMessageBubble";
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
+  visible,
   session,
   projects,
   activeProject,
@@ -616,22 +534,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   composerDraft,
   streamingText,
   streamingThinking,
-  claudeMode,
-  codexSandbox,
-  codexEffort,
   nativeClaudeInstalled,
   opencodeAvailable,
   nativeAgyInstalled,
   nativeCodexInstalled,
   engines,
-  acpInfo,
-  acpLoading,
-  acpError,
-  onSelectAcpOption,
-  onRefreshAcpOptions,
-  onUpdateDirectModel,
-  onUpdateClaudeConfig,
-  onUpdateCodexConfig,
   onOpenClaudeSettings,
   onComposerDraftChange,
   onSendPrompt,
@@ -655,8 +562,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<ComposerSheet>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
-  const [customModelDraft, setCustomModelDraft] = useState("");
-  const [directProviderDraft, setDirectProviderDraft] = useState(session?.provider || "anthropic");
   const [startingQuick, setStartingQuick] = useState(false);
   const [attachments, setAttachments] = useState<Array<AttachmentInfo & { previewUrl: string }>>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -862,11 +767,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   };
 
-  useEffect(() => {
-    setDirectProviderDraft(session?.provider || "anthropic");
-    setCustomModelDraft(session?.model || "");
-  }, [session?.id, session?.provider, session?.model]);
-
   // Register overlay closer so native Android Back closes open sheets first.
   useEffect(() => {
     onRegisterOverlayCloser(() => {
@@ -938,7 +838,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const isCodex = session?.agent_kind === "codex_cli";
   const isOpenCode = session?.agent_kind === "open_code_acp";
   const isAcp = isAcpAgentKind(session?.agent_kind);
-  const isDirect = session?.agent_kind === "direct_llm";
   const isClaude = session?.agent_kind === "claude_bridge";
 
   const isQuickReady = (kind: AgentKind): boolean => {
@@ -948,7 +847,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (kind === "open_code_acp") return opencodeAvailable;
     if (kind === "agy_cli") return nativeAgyInstalled;
     if (kind === "codex_cli") return nativeCodexInstalled;
-    return false;
+    return kind === "direct_llm" || kind === "generic_acp";
   };
 
   const quickNativeItems: Array<{ kind: AgentKind; label: string; desc: string; ready: boolean }> =
@@ -977,6 +876,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const selectedQuickInfo =
     quickAgentItems.find((a) => a.kind === quickAgent) || quickAgentItems[0];
+
+  const engine = useEngineOptions({
+    session,
+    agentKind: quickAgent,
+    projectId: activeProject?.id ?? null,
+    enabled: visible && (session ? isQuickReady(session.agent_kind) : selectedQuickInfo.ready),
+    onError: (message) => onCopyNotice?.(message),
+  });
+  // While an agent works its options come from memory, so a notice is no error then.
+  const agentProblem = isAcp && !isWorking && engine.options?.notice;
 
   const homeQuickPills: typeof quickAgentItems = (() => {
     const picked: typeof quickAgentItems = [selectedQuickInfo];
@@ -1013,7 +922,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setStartingQuick(true);
       onComposerDraftChange("");
       try {
-        await onQuickStartPrompt(finalPrompt, quickAgent);
+        await onQuickStartPrompt(finalPrompt, quickAgent, engine.nextMode ?? undefined);
       } finally {
         setStartingQuick(false);
       }
@@ -1034,39 +943,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     void submitText(prompt);
   };
 
-  const claudeModelLabel =
-    session?.model === "opus" || session?.model === "sonnet" || session?.model === "haiku"
-      ? session.model
-      : "Default";
-  const claudeModeLabel =
-    CLAUDE_MODES.find((m) => m.id === claudeMode)?.label || "Accept Edits";
-  const codexSandboxLabel =
-    CODEX_SANDBOXES.find((s) => s.id === codexSandbox)?.label || "Full Access";
-  const directProviderLabel =
-    DIRECT_PROVIDERS.find((p) => p.id === (session?.provider || directProviderDraft))?.label ||
-    session?.provider ||
-    "Anthropic";
-
   const showHomeCanvas = !session || (groupedEntries.length === 0 && !isWorking);
-
-  const activeAcpOpt =
-    sheet?.kind === "acp_option" && acpInfo
-      ? acpInfo.config_options.find((o) => o.id === sheet.configId) || null
-      : null;
-
-  const modelSuggestions = useMemo(
-    () => DIRECT_MODEL_PRESETS[directProviderDraft] || [],
-    [directProviderDraft]
-  );
 
   return (
     <div className="chat-pane">
       {/* Subtle inline recovery bars when an engine needs setup */}
-      {session && isAcp && acpError && (
+      {session && agentProblem && (
         <div className="inline-recovery-bar">
-          <span className="acp-error-text">{acpError}</span>
+          <span className="acp-error-text">{agentProblem}</span>
           <div className="acp-error-actions">
-            {isAgy && needsAgyLoginHint(acpError) && (
+            {isAgy && needsAgyLoginHint(agentProblem) && (
               <button className="btn-sm btn-primary" onClick={onLaunchAgyTui}>
                 <Terminal size={12} /> Login
               </button>
@@ -1074,7 +960,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <button className="btn-sm btn-secondary" onClick={onOpenClaudeSettings}>
               Engines
             </button>
-            <button className="btn-sm btn-secondary" onClick={onRefreshAcpOptions}>
+            <button className="btn-sm btn-secondary" onClick={engine.refresh}>
               <RefreshCw size={12} />
             </button>
           </div>
@@ -1769,115 +1655,34 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               )}
 
               <div className="composer-pills horizontal-scroll">
-                {!session && (
-                  <button
-                    type="button"
-                    className="composer-pill"
-                    onClick={() => setSheet({ kind: "quick_agent" })}
-                  >
-                    <span className={`readiness-dot ${selectedQuickInfo.ready ? "ready" : ""}`} />
-                    <span>{shortQuickName(quickAgent)}</span>
-                    <ChevronDown size={13} />
-                  </button>
-                )}
-
-                {session && isClaude && (
+                {session?.agent_kind !== "pty_terminal" && (
                   <>
-                    <button
-                      type="button"
-                      className="composer-pill"
-                      onClick={() => setSheet({ kind: "claude_model" })}
-                    >
-                      <span>{claudeModelLabel}</span>
-                      <ChevronDown size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="composer-pill"
-                      onClick={() => setSheet({ kind: "claude_mode" })}
-                    >
-                      <span>{claudeModeLabel}</span>
-                      <ChevronDown size={13} />
-                    </button>
+                    <ModelPicker
+                      options={engine.options}
+                      loading={engine.loading}
+                      engineName={shortQuickName(session?.agent_kind ?? quickAgent)}
+                      engines={
+                        session
+                          ? undefined
+                          : {
+                              items: quickAgentItems,
+                              current: quickAgent,
+                              onSelect: onSelectQuickAgent,
+                            }
+                      }
+                      allowCustomModel={!isAcpAgentKind(session?.agent_kind ?? quickAgent)}
+                      open={sheet?.kind === "model"}
+                      onOpenChange={(open) => setSheet(open ? { kind: "model" } : null)}
+                      onChoose={engine.choose}
+                      onRefresh={engine.refresh}
+                    />
+                    <ModePicker
+                      options={engine.options}
+                      open={sheet?.kind === "mode"}
+                      onOpenChange={(open) => setSheet(open ? { kind: "mode" } : null)}
+                      onChoose={engine.choose}
+                    />
                   </>
-                )}
-
-                {session && isCodex && (
-                  <>
-                    <button
-                      type="button"
-                      className="composer-pill"
-                      onClick={() => {
-                        setCustomModelDraft(session.model || "");
-                        setSheet({ kind: "codex_model" });
-                      }}
-                    >
-                      <span>{shortPillLabel(session.model || "Default model", 16)}</span>
-                      <ChevronDown size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="composer-pill"
-                      onClick={() => setSheet({ kind: "codex_mode" })}
-                    >
-                      <span>{codexSandboxLabel}</span>
-                      <ChevronDown size={13} />
-                    </button>
-                  </>
-                )}
-
-                {session && isAcp && (
-                  <>
-                    {acpLoading ? (
-                      <span className="composer-pill muted">
-                        <Loader2 size={12} className="spin" /> Loading…
-                      </span>
-                    ) : acpInfo && acpInfo.config_options.length > 0 ? (
-                      acpInfo.config_options.slice(0, 2).map((opt) => {
-                        const curChoice = opt.options.find((o) => o.value === opt.current_value);
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            className="composer-pill"
-                            onClick={() => setSheet({ kind: "acp_option", configId: opt.id })}
-                          >
-                            <span>{shortPillLabel(curChoice?.name || opt.current_value || opt.name, 16)}</span>
-                            <ChevronDown size={13} />
-                          </button>
-                        );
-                      })
-                    ) : (
-                      <button
-                        type="button"
-                        className="composer-pill"
-                        onClick={onRefreshAcpOptions}
-                      >
-                        <RefreshCw size={12} />
-                        <span>{acpInfo ? shortPillLabel(acpInfo.agent_name, 14) : "Options"}</span>
-                      </button>
-                    )}
-                  </>
-                )}
-
-                {session && isDirect && (
-                  <button
-                    type="button"
-                    className="composer-pill"
-                    onClick={() => {
-                      setDirectProviderDraft(session.provider || "anthropic");
-                      setCustomModelDraft(session.model || "");
-                      setSheet({ kind: "direct_model" });
-                    }}
-                  >
-                    <span>
-                      {shortPillLabel(
-                        session.model ? `${directProviderLabel} · ${session.model}` : directProviderLabel,
-                        20
-                      )}
-                    </span>
-                    <ChevronDown size={13} />
-                  </button>
                 )}
               </div>
             </div>
@@ -2077,223 +1882,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onOpenClaudeSettings();
           }}
         />
-      </BottomSheet>
-
-      <BottomSheet
-        open={sheet?.kind === "claude_model"}
-        title="Claude Model"
-        onClose={() => setSheet(null)}
-      >
-        {CLAUDE_MODELS.map((m) => (
-          <SheetOptionRow
-            key={m.id || "__default__"}
-            label={m.label}
-            description={m.desc}
-            selected={(session?.model || "") === m.id}
-            onClick={() => {
-              onUpdateClaudeConfig({ model: m.id });
-              setSheet(null);
-            }}
-          />
-        ))}
-      </BottomSheet>
-
-      <BottomSheet
-        open={sheet?.kind === "claude_mode"}
-        title="Permission Mode"
-        onClose={() => setSheet(null)}
-      >
-        {CLAUDE_MODES.map((m) => (
-          <SheetOptionRow
-            key={m.id}
-            label={m.label}
-            description={m.desc}
-            selected={claudeMode === m.id}
-            onClick={() => {
-              onUpdateClaudeConfig({ claude_mode: m.id });
-              setSheet(null);
-            }}
-          />
-        ))}
-      </BottomSheet>
-
-      <BottomSheet
-        open={sheet?.kind === "codex_model"}
-        title="Codex Model"
-        onClose={() => setSheet(null)}
-      >
-        <div className="sheet-input-row">
-          <input
-            className="sheet-input mono"
-            value={customModelDraft}
-            placeholder="Custom model ID…"
-            onChange={(e) => setCustomModelDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                onUpdateCodexConfig({ model: customModelDraft.trim() });
-                setSheet(null);
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="btn-primary btn-sm"
-            onClick={() => {
-              onUpdateCodexConfig({ model: customModelDraft.trim() });
-              setSheet(null);
-            }}
-          >
-            Apply
-          </button>
-        </div>
-        <SheetOptionRow
-          label="Default"
-          description="Use Codex CLI default model"
-          selected={!session?.model}
-          onClick={() => {
-            onUpdateCodexConfig({ model: "" });
-            setSheet(null);
-          }}
-        />
-        {CODEX_MODEL_PRESETS.map((m) => (
-          <SheetOptionRow
-            key={m}
-            label={m}
-            selected={session?.model === m}
-            onClick={() => {
-              onUpdateCodexConfig({ model: m });
-              setSheet(null);
-            }}
-          />
-        ))}
-      </BottomSheet>
-
-      <BottomSheet
-        open={sheet?.kind === "codex_mode"}
-        title="Codex Sandbox & Effort"
-        onClose={() => setSheet(null)}
-      >
-        <SheetSectionLabel>Sandbox</SheetSectionLabel>
-        {CODEX_SANDBOXES.map((s) => (
-          <SheetOptionRow
-            key={s.id}
-            label={s.label}
-            description={s.desc}
-            selected={codexSandbox === s.id}
-            onClick={() => {
-              onUpdateCodexConfig({ codex_sandbox: s.id });
-            }}
-          />
-        ))}
-        <SheetSectionLabel>Reasoning Effort</SheetSectionLabel>
-        <div className="sheet-chip-row">
-          {CODEX_EFFORTS.map((ef) => (
-            <button
-              key={ef.id || "__default__"}
-              type="button"
-              className={`sheet-pill-choice ${codexEffort === ef.id ? "active" : ""}`}
-              onClick={() => {
-                onUpdateCodexConfig({ codex_effort: ef.id });
-                setSheet(null);
-              }}
-            >
-              {ef.label}
-            </button>
-          ))}
-        </div>
-      </BottomSheet>
-
-      <BottomSheet
-        open={sheet?.kind === "acp_option" && !!activeAcpOpt}
-        title={activeAcpOpt?.name || "Options"}
-        subtitle={acpInfo?.agent_name}
-        onClose={() => setSheet(null)}
-      >
-        {activeAcpOpt &&
-          groupChoices(activeAcpOpt.options).map((g) => (
-            <React.Fragment key={g.group || "__ungrouped__"}>
-              {g.group && <SheetSectionLabel>{g.group}</SheetSectionLabel>}
-              {g.items.map((choice) => (
-                <SheetOptionRow
-                  key={choice.value}
-                  label={choice.name}
-                  selected={activeAcpOpt.current_value === choice.value}
-                  onClick={() => {
-                    onSelectAcpOption(activeAcpOpt.id, choice.value);
-                    setSheet(null);
-                  }}
-                />
-              ))}
-            </React.Fragment>
-          ))}
-        <SheetOptionRow
-          icon={<RefreshCw size={16} />}
-          label="Refresh options"
-          onClick={() => {
-            onRefreshAcpOptions();
-            setSheet(null);
-          }}
-        />
-      </BottomSheet>
-
-      <BottomSheet
-        open={sheet?.kind === "direct_model"}
-        title="Provider & Model"
-        onClose={() => setSheet(null)}
-      >
-        <SheetSectionLabel>Provider</SheetSectionLabel>
-        <div className="sheet-chip-row">
-          {DIRECT_PROVIDERS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className={`sheet-pill-choice ${directProviderDraft === p.id ? "active" : ""}`}
-              onClick={() => {
-                setDirectProviderDraft(p.id);
-                onUpdateDirectModel(p.id, customModelDraft.trim());
-              }}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-        <SheetSectionLabel>Model</SheetSectionLabel>
-        <div className="sheet-input-row">
-          <input
-            className="sheet-input mono"
-            value={customModelDraft}
-            placeholder="Default model"
-            onChange={(e) => setCustomModelDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                onUpdateDirectModel(directProviderDraft, customModelDraft.trim());
-                setSheet(null);
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="btn-primary btn-sm"
-            onClick={() => {
-              onUpdateDirectModel(directProviderDraft, customModelDraft.trim());
-              setSheet(null);
-            }}
-          >
-            Apply
-          </button>
-        </div>
-        {modelSuggestions.map((m) => (
-          <SheetOptionRow
-            key={m}
-            label={m}
-            selected={session?.model === m && (session?.provider || "") === directProviderDraft}
-            onClick={() => {
-              setCustomModelDraft(m);
-              onUpdateDirectModel(directProviderDraft, m);
-              setSheet(null);
-            }}
-          />
-        ))}
       </BottomSheet>
     </div>
   );

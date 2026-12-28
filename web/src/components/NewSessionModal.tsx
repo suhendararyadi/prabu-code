@@ -7,6 +7,7 @@ import {
   isAcpAgentKind,
   NATIVE_ENGINE_SPECS,
 } from "../api/engines";
+import { ModelSelect } from "./ModelSelect";
 
 interface NewSessionModalProps {
   projectId: string;
@@ -46,7 +47,8 @@ function defaultTitleFor(kind: AgentKind): string {
 }
 
 function defaultsFor(kind: AgentKind): { provider: string; command: string } {
-  return defaultConfigForKind(kind);
+  const { provider, command } = defaultConfigForKind(kind);
+  return { provider: provider || "anthropic", command };
 }
 
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
@@ -108,6 +110,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
     setAgentKind(k);
     setCustomBridge(false);
     setProvider(defs.provider);
+    setModel("");
     setCommand(defs.command);
     if (!titleEdited) setTitle(defaultTitleFor(k));
     if (k === "direct_llm" || k === "pty_terminal" || k === "generic_acp") {
@@ -231,7 +234,13 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 <div className="field-row">
                   <label className="field">
                     <span>Provider</span>
-                    <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+                    <select
+                      value={provider}
+                      onChange={(e) => {
+                        setProvider(e.target.value);
+                        setModel("");
+                      }}
+                    >
                       <option value="anthropic">Anthropic</option>
                       <option value="gemini">Google Gemini</option>
                       <option value="openai">OpenAI</option>
@@ -240,25 +249,19 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                       <option value="mock">Mock</option>
                     </select>
                   </label>
-                  <label className="field">
-                    <span>Model (optional)</span>
-                    <input
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="Default model"
-                    />
-                  </label>
                 </div>
               )}
 
-              {agentKind === "codex_cli" && (
+              {!["pty_terminal", "zcode_cli", "generic_acp"].includes(agentKind) && (
                 <label className="field">
                   <span>Model (optional)</span>
-                  <input
-                    className="mono"
+                  <ModelSelect
+                    agentKind={agentKind}
+                    provider={provider}
+                    projectId={projectId}
                     value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="Default model"
+                    onChange={setModel}
+                    emptyLabel="Last used"
                   />
                 </label>
               )}

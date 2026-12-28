@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { AgentKind, Session } from "../api/client";
 import { NATIVE_ENGINE_SPECS } from "../api/engines";
+import { ModelSelect } from "./ModelSelect";
 
 interface HandoffModalProps {
   mode: "spawn" | "handoff";
@@ -81,6 +82,7 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
     setAgentKind(kind);
     if (found) {
       setProvider(found.provider);
+      setModel("");
       setTargetCommand(found.command);
     }
   };
@@ -233,10 +235,12 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
               <div className="field-row">
                 <label className="field">
                   <span>Model (optional)</span>
-                  <input
+                  <ModelSelect
+                    agentKind={agentKind}
+                    provider={provider}
+                    projectId={sourceSession.project_id}
                     value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="Default for engine"
+                    onChange={setModel}
                   />
                 </label>
                 {mode === "spawn" ? (
