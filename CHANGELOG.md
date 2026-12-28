@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Log Lines of AGY in Chat**: a line starting with "[acp] ERROR: logging before google.Init" appeared when AGY started, though nothing was wrong. Lines in which an agent only logs what it does are left out now. Warnings and errors still appear.
+
 ## [1.9.1] - 2026-12-28
 
 ### Fixed
