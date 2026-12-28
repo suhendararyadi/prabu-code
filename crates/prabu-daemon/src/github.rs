@@ -92,8 +92,6 @@ pub fn draft_commit_message(worktree_path: &Path) -> Result<String> {
         "test"
     } else if added > 0 && added >= files.len().saturating_sub(added) {
         "feat"
-    } else if deleted == files.len() {
-        "chore"
     } else {
         "chore"
     };

@@ -284,8 +284,7 @@ where
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
         if downloaded >= next_log {
-            if total > 0 {
-                let pct = (downloaded * 100) / total;
+            if let Some(pct) = (downloaded * 100).checked_div(total) {
                 on_log(format!(
                     "{progress_label}: {} MB / {} MB ({pct}%)",
                     downloaded / (1024 * 1024),

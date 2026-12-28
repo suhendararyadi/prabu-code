@@ -142,11 +142,11 @@ const NPM_ENGINES: &[NpmEngineSpec] = &[
 pub fn detect_kilo_asset() -> &'static str {
     #[cfg(target_arch = "x86_64")]
     {
-        return "kilo-linux-x64-musl.tar.gz";
+        "kilo-linux-x64-musl.tar.gz"
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        return "kilo-linux-arm64-musl.tar.gz";
+        "kilo-linux-arm64-musl.tar.gz"
     }
 }
 
