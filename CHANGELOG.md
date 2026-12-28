@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-28
+
 ### Added
 - **Tools in One Tap**: Settings has a Tools page that installs Git (with GitHub CLI and SSH), Node.js, Bun, Go, Python, Rust and C/C++ build tools. Each one shows its version, the size of the download and the space it takes, and can be updated, reinstalled or removed. All other packages can still be searched below.
 - **Updates and Removal of Packages**: installed packages can be brought up to date one by one or all at once. Removing one also removes what was only installed for it, and is refused while something else needs it. Packages from earlier versions have to be reinstalled once before they can be removed. In a terminal: `pkg upgrade`, `pkg remove` and `pkg reinstall`.
