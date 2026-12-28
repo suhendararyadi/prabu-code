@@ -16,6 +16,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A fixed version, so that new lints do not fail unrelated changes.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
   web-build:
     name: Web UI Typecheck & Build
     runs-on: ubuntu-latest
@@ -31,6 +44,29 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  ui-tests:
+    name: Web UI Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p prabu-daemon
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - run: npm ci
+        working-directory: web
+      # Ubuntu only lets a program look into its own children, Android into all of the app.
+      - run: sudo sysctl kernel.yama.ptrace_scope=0
+      - run: npm test
+        working-directory: web
 
   android-java:
     name: Android Shell Check
@@ -53,3 +89,8 @@ jobs:
           "$BUILD_TOOLS/aapt2" link -I "$PLATFORM_JAR" --manifest android/AndroidManifest.xml --java build/ci/gen -o build/ci/base.apk build/ci/res/res.zip
           javac --release 11 -classpath "$PLATFORM_JAR" -d build/ci/classes $(find android/src build/ci/gen -name '*.java')
           "$BUILD_TOOLS/d8" --min-api 28 --lib "$PLATFORM_JAR" --output build/ci/dex $(find build/ci/classes -name '*.class')
+      - name: Test the restart policy
+        run: |
+          mkdir -p build/ci/test
+          javac --release 11 -d build/ci/test android/src/com/prb/cc/RestartPolicy.java android/test/com/prb/cc/RestartPolicyTest.java
+          java -cp build/ci/test com.prb.cc.RestartPolicyTest
