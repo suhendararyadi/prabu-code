@@ -228,6 +228,7 @@ export const App: React.FC = () => {
   const showSettingsRef = useRef(false);
   showSettingsRef.current = showSettings;
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("engines");
+  const [settingsInitialKey, setSettingsInitialKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [otaStatus, setOtaStatus] = useState<OtaStatus | null>(null);
   const [otaCheck, setOtaCheck] = useState<OtaCheckResult | null>(null);
@@ -447,8 +448,9 @@ export const App: React.FC = () => {
     }
   };
 
-  const openSettings = (tab: SettingsTab = "engines") => {
+  const openSettings = (tab: SettingsTab = "engines", key?: string) => {
     setSettingsInitialTab(tab);
+    setSettingsInitialKey(key ?? null);
     setShowSettings(true);
     if (isCompact) setShowSidebar(false);
   };
@@ -955,6 +957,13 @@ export const App: React.FC = () => {
     }
   };
 
+  const showProject = (project: Project, worktree: Worktree) => {
+    setProjects((prev) => [project, ...prev.filter((p) => p.id !== project.id)]);
+    setActiveProjectId(project.id);
+    setWorktrees([worktree]);
+    notify(`Opened project "${project.name}"`);
+  };
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     setNewProjErr("");
@@ -964,16 +973,23 @@ export const App: React.FC = () => {
         newProjPath.trim(),
         newProjInitGit
       );
-      setProjects((prev) => [project, ...prev]);
-      setActiveProjectId(project.id);
-      setWorktrees([worktree]);
+      showProject(project, worktree);
       setShowNewProject(false);
       setNewProjName("");
       setNewProjPath("");
       setPathEditedManually(false);
-      notify(`Opened project "${project.name}"`);
     } catch (e: unknown) {
       setNewProjErr(e instanceof Error ? e.message : "Failed to create project");
+    }
+  };
+
+  /** Opens a folder as a project, or goes to the project that already has it. */
+  const handleOpenFolder = async (path: string) => {
+    try {
+      const { project, worktree } = await api.createProject("", path, false);
+      showProject(project, worktree);
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : "Could not open the folder");
     }
   };
 
@@ -1215,102 +1231,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleStartNativeClaudeSession = async () => {
-    if (!activeProjectId) {
-      notify("Open or create a project first");
-      return;
-    }
-    try {
-      const s = await api.createSession({
-        project_id: activeProjectId,
-        worktree_id: activeWorktree?.id,
-        title: "Claude Code",
-        agent_kind: "claude_bridge",
-        provider: "claude-bridge",
-        command: "native_glibc",
-        auto_approve: false,
-      });
-      setSessions((prev) => upsertSession(prev, s));
-      setShowSettings(false);
-      handleSelectSession(s);
-      notify(`Started "${s.title}"`);
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : "Failed to create Claude Code session");
-    }
-  };
-
-  const handleStartOpenCodeSession = async () => {
-    if (!activeProjectId) {
-      notify("Open or create a project first");
-      return;
-    }
-    try {
-      const s = await api.createSession({
-        project_id: activeProjectId,
-        worktree_id: activeWorktree?.id,
-        title: "OpenCode",
-        agent_kind: "open_code_acp",
-        provider: "opencode",
-        command: "opencode acp",
-        auto_approve: false,
-      });
-      setSessions((prev) => upsertSession(prev, s));
-      setShowSettings(false);
-      handleSelectSession(s);
-      notify(`Started "${s.title}"`);
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : "Failed to create OpenCode session");
-    }
-  };
-
-  const handleStartAgySession = async () => {
-    if (!activeProjectId) {
-      notify("Open or create a project first");
-      return;
-    }
-    try {
-      const s = await api.createSession({
-        project_id: activeProjectId,
-        worktree_id: activeWorktree?.id,
-        title: "AGY CLI",
-        agent_kind: "agy_cli",
-        provider: "agy",
-        command: "agy acp",
-        auto_approve: false,
-      });
-      setSessions((prev) => upsertSession(prev, s));
-      setShowSettings(false);
-      handleSelectSession(s);
-      notify(`Started "${s.title}"`);
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : "Failed to create AGY CLI session");
-    }
-  };
-
-  const handleStartCodexSession = async () => {
-    if (!activeProjectId) {
-      notify("Open or create a project first");
-      return;
-    }
-    try {
-      const s = await api.createSession({
-        project_id: activeProjectId,
-        worktree_id: activeWorktree?.id,
-        title: "Codex CLI",
-        agent_kind: "codex_cli",
-        provider: "codex",
-        command: "codex",
-        auto_approve: false,
-      });
-      setSessions((prev) => upsertSession(prev, s));
-      setShowSettings(false);
-      handleSelectSession(s);
-      notify(`Started "${s.title}"`);
-    } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : "Failed to create Codex CLI session");
-    }
-  };
-
   const handleLaunchClaudeTui = async () => {
     if (!daemonInfo?.claude_native?.claude_installed) {
       openSettings("engines");
@@ -1335,7 +1255,7 @@ export const App: React.FC = () => {
     await handleOpenTerminal();
   };
 
-  const handleStartEngineSession = async (kind: AgentKind) => {
+  const handleStartEngineSession = async (kind: AgentKind, provider?: string) => {
     if (!activeProjectId) {
       notify("Open or create a project first");
       return;
@@ -1348,7 +1268,7 @@ export const App: React.FC = () => {
         worktree_id: activeWorktree?.id,
         title: spec?.label || agentLabel(kind),
         agent_kind: kind,
-        provider: cfg.provider,
+        provider: provider || cfg.provider,
         command: cfg.command || undefined,
         auto_approve: false,
       });
@@ -1748,6 +1668,7 @@ export const App: React.FC = () => {
                   }}
                   onSelectProject={setActiveProjectId}
                   onNewProject={openNewProjectModal}
+                  onOpenFolder={(path) => void handleOpenFolder(path)}
                   onQuickStartPrompt={handleQuickStartPrompt}
                   onRegisterOverlayCloser={registerChatOverlayCloser}
                   onOpenInspector={() => setShowInspector(true)}
@@ -1768,6 +1689,7 @@ export const App: React.FC = () => {
                   opencodeAvailable={!!daemonInfo?.opencode_available}
                   engines={daemonInfo?.engines}
                   onOpenClaudeSettings={() => openSettings("engines")}
+                  onOpenKeySettings={(key) => openSettings("keys", key)}
                   onComposerDraftChange={setComposerDraft}
                   onSendPrompt={handleSendPrompt}
                   contextSources={contextSources}
@@ -2117,6 +2039,7 @@ export const App: React.FC = () => {
           <Suspense fallback={null}>
             <SettingsModal
               initialTab={settingsInitialTab}
+              initialKey={settingsInitialKey}
               themePref={themePref}
               onChangeThemePref={setThemePref}
               pkgDoneTick={pkgDoneTick}
@@ -2124,12 +2047,7 @@ export const App: React.FC = () => {
               pkgLogs={pkgLogs}
               pkgJob={pkgJob}
               onRunPkgJob={runPkgJob}
-              onClearPkgLogs={() => setPkgLogs([])}
               onBridgesChanged={setBridges}
-              onStartNativeClaudeSession={handleStartNativeClaudeSession}
-              onStartOpenCodeSession={handleStartOpenCodeSession}
-              onStartAgySession={handleStartAgySession}
-              onStartCodexSession={handleStartCodexSession}
               onStartEngineSession={handleStartEngineSession}
               onOpenEngineTerminal={handleOpenEngineTerminal}
               otaStatus={otaStatus}

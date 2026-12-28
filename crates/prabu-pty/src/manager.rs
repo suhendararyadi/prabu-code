@@ -78,6 +78,7 @@ fn open_pty_pair(rows: u16, cols: u16) -> Result<(RawFd, RawFd)> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PtyInfo {
     pub id: String,
+    pub pid: u32,
     pub command: String,
     pub cwd: String,
     pub rows: u16,
@@ -244,6 +245,7 @@ impl PtyManager {
 
         let info = PtyInfo {
             id: id.clone(),
+            pid: child.id(),
             command: if args.is_empty() {
                 cmd.to_string()
             } else {

@@ -1,8 +1,8 @@
 use crate::claude_terminal;
 use crate::engine_options;
 use crate::handoff::{
-    context_packet, digest_session, files_modified_since, is_brief, original_request, shorten_strings,
-    truncate_text, written_files,
+    context_packet, digest_session, files_modified_since, is_brief, original_request,
+    recorded_files, shorten_strings, truncate_text, written_files,
 };
 use crate::state::{
     engine_secret_keys, terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS,
@@ -34,7 +34,7 @@ use prabu_core::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1440,25 +1440,21 @@ async fn collect_context(
     let request = original_request(&messages);
     let digest = digest_session(request.as_deref(), &messages, &recent_events);
 
-    let mut candidates: Vec<String> = git::status_files(Path::new(&worktree.path))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|file| file.path)
-        .collect();
-    candidates.extend(written_files(&recent_events, &worktree.path));
-    if !git::is_git_repo(Path::new(&worktree.path)) {
+    // Work in a terminal is not recorded, so there the files themselves have to tell.
+    let changes = state.db.list_changes(source.id.clone()).await?;
+    let recorded =
+        changes.iter().any(|e| matches!(e.payload, CanonicalEventKind::FilesChanged { .. }));
+    let mut touched_files = recorded_files(&changes);
+    touched_files.extend(written_files(&recent_events, &worktree.path));
+    if !recorded {
         let root = PathBuf::from(&worktree.path);
         let since = source.created_at.into();
-        candidates.extend(
-            tokio::task::spawn_blocking(move || files_modified_since(&root, since, 40)).await?,
+        touched_files.extend(
+            tokio::task::spawn_blocking(move || files_modified_since(&root, since)).await?,
         );
     }
-    let mut touched_files = Vec::new();
-    for path in candidates {
-        if !touched_files.contains(&path) {
-            touched_files.push(path);
-        }
-    }
+    let mut seen = HashSet::new();
+    touched_files.retain(|path| seen.insert(path.clone()));
     Ok(SessionContext {
         request,
         digest,

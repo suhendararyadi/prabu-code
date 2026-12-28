@@ -11,6 +11,7 @@ import {
   GitFork,
   Globe,
   ImagePlus,
+  KeyRound,
   Loader2,
   MessageSquareShare,
   Mic,
@@ -37,6 +38,7 @@ import {
   Session,
 } from "../api/client";
 import { isAcpAgentKind, NATIVE_ENGINE_SPECS, shortAgentName } from "../api/engines";
+import { keyNamedIn } from "../api/keys";
 import { BottomSheet, SheetOptionRow } from "./BottomSheet";
 import { useEngineOptions } from "./engineOptions";
 import { ModelPicker, ModePicker } from "./ModelPicker";
@@ -44,7 +46,7 @@ import { Activity } from "./Activity";
 import { ChatEntry, chatEntries, joinMessage, splitMessage, summarizeActivity } from "./chatEntries";
 import { AssistantMessage, UserMessage } from "./ChatMessage";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { FileChanges } from "./FileChanges";
+import { FileChanges, OutsideChanges } from "./FileChanges";
 import { MarkdownBody } from "./MarkdownBody";
 import { Popover } from "./Popover";
 
@@ -95,6 +97,7 @@ interface ChatPaneProps {
   onSelectQuickAgent: (kind: AgentKind) => void;
   onSelectProject: (id: string) => void;
   onNewProject: () => void;
+  onOpenFolder: (path: string) => void;
   onQuickStartPrompt: (prompt: string, agentOverride?: AgentKind, mode?: string) => Promise<void>;
   onRegisterOverlayCloser: (fn: (() => boolean) | null) => void;
   onOpenInspector: () => void;
@@ -113,6 +116,7 @@ interface ChatPaneProps {
   nativeCodexInstalled: boolean;
   engines?: NativeEngineStatus[];
   onOpenClaudeSettings: () => void;
+  onOpenKeySettings: (key: string) => void;
   onComposerDraftChange: (val: string) => void;
   /** Resolves to false when the message could not be sent. */
   onSendPrompt: (text: string, contextFrom?: string) => Promise<boolean>;
@@ -171,6 +175,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onSelectQuickAgent,
   onSelectProject,
   onNewProject,
+  onOpenFolder,
   onQuickStartPrompt,
   onRegisterOverlayCloser,
   onOpenInspector,
@@ -188,6 +193,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   nativeCodexInstalled,
   engines,
   onOpenClaudeSettings,
+  onOpenKeySettings,
   onComposerDraftChange,
   onSendPrompt,
   contextSources,
@@ -533,6 +539,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   });
   // While an agent works its options come from memory, so a notice is no error then.
   const agentProblem = isAcp && !isWorking && engine.options?.notice;
+  const problemKey = agentProblem && keyNamedIn(agentProblem);
 
   const homeQuickPills: typeof quickAgentItems = (() => {
     const picked: typeof quickAgentItems = [selectedQuickInfo];
@@ -719,6 +726,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           !showCodexLogin &&
           !showClaudeLogin &&
           needsClaudeInstallHint(p.text);
+        const missingKey = p.level === "error" && keyNamedIn(p.text);
         const isRichNotice =
           p.level !== "error" &&
           (p.text.includes("\n") || p.text.startsWith("**Plan**"));
@@ -751,6 +759,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 Open Engines
               </button>
             )}
+            {missingKey && (
+              <button
+                className="btn-sm btn-secondary"
+                onClick={() => onOpenKeySettings(missingKey)}
+              >
+                <KeyRound size={13} /> Add API key
+              </button>
+            )}
           </div>
         );
       }
@@ -758,6 +774,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         return (
           <FileChanges event={ev} change={p} latest={latestChange ?? ev} busy={!!isWorking} />
         );
+      case "changed_outside":
+        return <OutsideChanges folders={p.folders} onOpenFolder={onOpenFolder} />;
       default:
         return null;
     }
@@ -773,6 +791,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             {isAgy && needsAgyLoginHint(agentProblem) && (
               <button className="btn-sm btn-primary" onClick={onLaunchAgyTui}>
                 <Terminal size={12} /> Login
+              </button>
+            )}
+            {problemKey && (
+              <button
+                className="btn-sm btn-secondary"
+                onClick={() => onOpenKeySettings(problemKey)}
+              >
+                <KeyRound size={12} /> API key
               </button>
             )}
             <button className="btn-sm btn-secondary" onClick={onOpenClaudeSettings}>

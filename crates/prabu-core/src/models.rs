@@ -302,6 +302,20 @@ pub enum CanonicalEventKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         restored: bool,
     },
+    /// Files that changed outside the project folder while an agent worked there. They are not
+    /// part of any checkpoint.
+    ChangedOutside {
+        folders: Vec<OutsideFolder>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutsideFolder {
+    pub path: String,
+    pub is_repo: bool,
+    /// Relative to `path`. The first files only, when there are very many.
+    pub files: Vec<String>,
+    pub file_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -773,7 +773,13 @@ export const DiffFilesPane: React.FC<DiffFilesPaneProps> = ({
                   )}
                 </div>
               ) : diffLines.length === 0 ? (
-                <div className="muted-empty">No uncommitted changes yet.</div>
+                <div className="muted-empty">
+                  {statusFiles.length === 0
+                    ? "No uncommitted changes yet."
+                    : diffFilterFile
+                    ? "There is no text to show for this file."
+                    : "All of these files are new. Tap one to see what is in it."}
+                </div>
               ) : (
                 <div className="diff-view">
                   {diffLines.map((line, idx) => {

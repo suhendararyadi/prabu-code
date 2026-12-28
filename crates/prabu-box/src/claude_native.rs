@@ -134,7 +134,7 @@ pub fn write_claude_native_wrapper(prefix: &Path, target_pkg: &[u8; 10]) -> Resu
          CLAUDE_ELF=\"$HOME_DIR/.local/share/claude/current\"\n\
          if [ ! -x \"$CLAUDE_ELF\" ]; then\n\
            echo \"[Prabu Code] Official Claude Code binary not found at $CLAUDE_ELF\"\n\
-           echo \"Open Settings -> Claude Code -> Native glibc -> 2. Download Official Claude Code\"\n\
+           echo \"Install it in Settings -> Engines -> Claude Code\"\n\
            exit 1\n\
          fi\n\
          unset LD_LIBRARY_PATH\n\
@@ -169,7 +169,7 @@ pub fn write_claude_native_wrapper(prefix: &Path, target_pkg: &[u8; 10]) -> Resu
            exec \"/lib64/ld-linux-x86-64.so.2\" --library-path \"/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu\" \"$CLAUDE_ELF\" \"$@\"\n\
          else\n\
            echo \"[Prabu Code] Native glibc loader not installed.\"\n\
-           echo \"Open Settings -> Claude Code -> Native glibc -> 1. Install Native glibc + bash\"\n\
+           echo \"Open Settings -> Engines -> Claude Code and tap Update\"\n\
            exit 1\n\
          fi\n"
     );

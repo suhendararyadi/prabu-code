@@ -1337,6 +1337,15 @@ where
     let log = Arc::new(Mutex::new(on_log));
     match id {
         "claude" => {
+            let now = inspect_native_claude_status(prefix);
+            let glibc = now.glibc_installed || now.host_glibc_available;
+            let missing: Vec<&str> = [("glibc", glibc), ("bash", now.bash_installed)]
+                .into_iter()
+                .filter_map(|(package, present)| (!present).then_some(package))
+                .collect();
+            if !missing.is_empty() {
+                ensure_pkg_prereqs(prefix, target_pkg, &missing, &log).await?;
+            }
             let l2 = Arc::clone(&log);
             let res = install_official_claude_native(prefix, target_pkg, None, None, move |s| {
                 if let Ok(mut cb) = l2.lock() {

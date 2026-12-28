@@ -1,3 +1,5 @@
+import type { KeyStatuses } from "./keys";
+
 export type AgentKind =
   | "open_code_acp"
   | "agy_cli"
@@ -77,6 +79,14 @@ export interface FilesChanged {
   restored?: boolean;
 }
 
+export interface OutsideFolder {
+  path: string;
+  is_repo: boolean;
+  /** Relative to `path`. The first files only, when there are very many. */
+  files: string[];
+  file_count: number;
+}
+
 export type CanonicalEventKind =
   | { type: "user_message"; text: string; terminal?: boolean }
   | { type: "assistant_message"; text: string }
@@ -101,7 +111,9 @@ export type CanonicalEventKind =
     }
   | { type: "agent_message"; from_session_id: string; to_session_id: string; text: string }
   | { type: "system_notice"; level: string; text: string }
-  | FilesChanged;
+  | FilesChanged
+  /** Files that changed outside the project folder, which Undo does not cover. */
+  | { type: "changed_outside"; folders: OutsideFolder[] };
 
 export interface CanonicalEvent {
   id: string;
@@ -266,7 +278,7 @@ export interface DaemonInfo {
   codex_native?: NativeCodexStatus;
   engines?: NativeEngineStatus[];
   max_workers: number;
-  secrets: Record<string, { configured: boolean; hint: string }>;
+  secrets: KeyStatuses;
   /** Set when the chat database was damaged and had to be replaced. */
   recovery_notice?: string | null;
 }
@@ -454,6 +466,22 @@ export function attachmentUrl(path: string): string {
   return `/api/attachments/${encodeURIComponent(path.split("/").pop() ?? "")}`;
 }
 
+/** An agent, a terminal, or something they started that runs on its own. */
+export interface RunningProgram {
+  pid: number;
+  /** Tells it apart from a later program with the same pid. */
+  started: number;
+  kind: "agent" | "terminal" | "program";
+  name: string;
+  folder: string | null;
+  session_id: string | null;
+  session_title: string | null;
+  working: boolean;
+  memory: number;
+  seconds: number;
+  ports: number[];
+}
+
 export interface PreviewServer {
   port: number;
   url: string;
@@ -638,6 +666,12 @@ export const api = {
       }),
     });
   },
+  listRunning: () => req<RunningProgram[]>("/api/running"),
+  stopRunning: (pid: number, started: number) =>
+    req<{ ok: boolean }>(`/api/running/${pid}/stop`, {
+      method: "POST",
+      body: JSON.stringify({ started }),
+    }),
   listPreviewServers: () => req<PreviewServer[]>("/api/preview/servers"),
   /** The port that shows the dev server on `port` inside the app. */
   openPreview: (port: number) =>
@@ -777,15 +811,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ command, cwd, session_id }),
     }),
-  getNativeClaudeStatus: () => req<NativeClaudeStatus>("/api/claude-native/status"),
-  installNativeClaude: () =>
-    req<{ job_id: string }>("/api/claude-native/install", { method: "POST" }),
-  getNativeAgyStatus: () => req<NativeAgyStatus>("/api/agy-native/status"),
-  installNativeAgy: () =>
-    req<{ job_id: string }>("/api/agy-native/install", { method: "POST" }),
-  getNativeCodexStatus: () => req<NativeCodexStatus>("/api/codex-native/status"),
-  installNativeCodex: () =>
-    req<{ job_id: string }>("/api/codex-native/install", { method: "POST" }),
   getEnginesStatus: () => req<NativeEngineStatus[]>("/api/engines/status"),
   installEngine: (id: string) =>
     req<{ job_id: string }>(`/api/engines/${encodeURIComponent(id)}/install`, { method: "POST" }),
@@ -793,9 +818,9 @@ export const api = {
   upsertBridge: (b: Partial<BridgeConfig> & { name: string; kind: BridgeConfig["kind"] }) =>
     req<BridgeConfig>("/api/bridges", { method: "POST", body: JSON.stringify(b) }),
   deleteBridge: (id: string) => req<{ ok: boolean }>(`/api/bridges/${id}`, { method: "DELETE" }),
-  getSecrets: () => req<Record<string, { configured: boolean; hint: string }>>("/api/secrets"),
+  getSecrets: () => req<KeyStatuses>("/api/secrets"),
   updateSecrets: (updates: Record<string, string>) =>
-    req<Record<string, { configured: boolean; hint: string }>>("/api/secrets", {
+    req<KeyStatuses>("/api/secrets", {
       method: "POST",
       body: JSON.stringify(updates),
     }),

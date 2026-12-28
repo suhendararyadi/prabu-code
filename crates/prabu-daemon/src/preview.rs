@@ -105,8 +105,22 @@ fn parse_proc_net_tcp(content: &str, is_v6: bool, daemon_port: u16, out: &mut BT
     }
 }
 
-pub fn discover_local_servers(daemon_port: u16, pty_snapshots: &[(String, String)]) -> Vec<PreviewServer> {
+/// `listening` holds the ports of the app's own programs with their commands. The rest of the
+/// device can only be asked before Android 10.
+pub fn discover_local_servers(
+    daemon_port: u16,
+    listening: &[(u16, String)],
+    pty_snapshots: &[(String, String)],
+) -> Vec<PreviewServer> {
     let mut found: BTreeMap<u16, PreviewServer> = BTreeMap::new();
+    for (port, command) in listening.iter().filter(|(p, _)| *p >= 1024 && *p != daemon_port) {
+        found.entry(*port).or_insert_with(|| PreviewServer {
+            port: *port,
+            url: format!("http://127.0.0.1:{port}"),
+            source: "proc".into(),
+            label: infer_label(*port, command),
+        });
+    }
 
     if let Ok(tcp) = std::fs::read_to_string("/proc/net/tcp") {
         parse_proc_net_tcp(&tcp, false, daemon_port, &mut found);
@@ -485,7 +499,10 @@ mod tests {
                 "Serving on http://127.0.0.1:8080/api".into(),
             ),
         ];
-        let list = discover_local_servers(45207, &snaps);
+        let listening = [(8000, "python app.py".into()), (45207, "daemon".into()), (22, "x".into())];
+        let list = discover_local_servers(45207, &listening, &snaps);
+        assert!(list.iter().any(|s| s.port == 8000 && s.label == "Python Server"));
+        assert!(!list.iter().any(|s| s.port == 22));
         assert!(list.iter().any(|s| s.port == 5173 && s.label == "Vite"));
         assert!(list.iter().any(|s| s.port == 8080));
         assert!(!list.iter().any(|s| s.port == 45207));

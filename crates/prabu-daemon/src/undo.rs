@@ -6,6 +6,7 @@ use prabu_core::{CanonicalEvent, CanonicalEventKind, FileChange, Session, Sessio
 use std::path::Path;
 
 use crate::orchestrator::append_and_emit;
+use crate::outside;
 use crate::state::AppState;
 
 /// More would only make the chat slow. The count is always complete.
@@ -21,17 +22,26 @@ pub async fn before_turn(state: &AppState, session: &Session) {
             String::new()
         }
     };
-    let _ = state.db.set_setting(start_key(session), tree).await;
+    let last = state.db.list_events(session.id.clone(), 1).await.unwrap_or_default();
+    let start = format!("{tree} {}", last.first().map_or(0, |event| event.seq));
+    let _ = state.db.set_setting(start_key(session), start).await;
 }
 
 /// Adds the files that changed since the turn started to the chat. Also finishes a turn that
 /// was cut off when the app closed.
 pub async fn after_turn(state: &AppState, session: &Session) {
-    let start = state.db.get_setting(start_key(session)).await.ok().flatten();
-    let Some(before) = start.filter(|tree| !tree.is_empty()) else {
-        return;
-    };
+    let start = state.db.get_setting(start_key(session)).await.ok().flatten().unwrap_or_default();
     let _ = state.db.set_setting(start_key(session), String::new()).await;
+    let (before, start_seq) = start.split_once(' ').unwrap_or((&start, ""));
+    if !before.is_empty() {
+        compare(state, session, before.to_string()).await;
+    }
+    if let Ok(start_seq) = start_seq.parse() {
+        outside::record(state, session, start_seq).await;
+    }
+}
+
+async fn compare(state: &AppState, session: &Session, before: String) {
     let from = before.clone();
     let compared = in_session_folder(state, session, move |c| {
         let after = c.snapshot()?;
@@ -231,6 +241,9 @@ echo '{"type":"system","subtype":"init","session_id":"sid","model":"claude-opus-
 case "$prompt" in
   *edit*) echo 2 > a.txt; mkdir -p new; echo new > new/b.txt; echo 2 > .env;;
   *wait*) exec sleep 30;;
+  *elsewhere*)
+    echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"echo 1 > ~/note.txt"}}]}}'
+    echo 1 > "$HOME/note.txt";;
 esac
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
 echo '{"type":"result","subtype":"success","session_id":"sid","is_error":false}'
@@ -351,6 +364,13 @@ echo '{"type":"result","subtype":"success","session_id":"sid","is_error":false}'
             assert_eq!(call(post, edited.id.clone(), agent.clone()).await.0, 403);
         }
         assert_eq!(call(true, "unknown".into(), token.clone()).await.0, 400);
+
+        turn(&state, "elsewhere").await;
+        let CanonicalEventKind::ChangedOutside { folders } = last_event(&state).await.payload
+        else {
+            panic!("nothing recorded outside the project");
+        };
+        assert_eq!((folders.len(), folders[0].files.join(" ")), (1, "note.txt".into()));
 
         // Not while an agent is at work in the folder.
         orchestrator::start_turn(state.clone(), "s".into(), "wait".into(), true).await.unwrap();

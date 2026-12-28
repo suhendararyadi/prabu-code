@@ -4,6 +4,10 @@ use std::path::Path;
 use std::process::Command;
 use walkdir::WalkDir;
 
+/// Git knows this tree without it being stored.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const MAX_NEW_FILE_DIFF: u64 = 1024 * 1024;
+
 fn run_git(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)
@@ -151,6 +155,16 @@ pub fn status_files(worktree_path: &Path) -> Result<Vec<GitFileStatus>> {
     Ok(items)
 }
 
+/// Every file of the repository that Git does not ignore, committed or not.
+pub fn list_files(repo: &Path) -> Result<Vec<String>> {
+    let out = run_git(repo, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+    let mut files: Vec<String> =
+        out.split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
+    files.sort_unstable();
+    files.dedup();
+    Ok(files)
+}
+
 fn status_label(c: char) -> String {
     match c {
         'M' => "modified",
@@ -173,19 +187,30 @@ pub fn unified_diff(worktree_path: &Path, file_path: Option<&str>) -> Result<Str
         args.push("--");
         args.push(fp);
     }
-    let diff = match run_git(worktree_path, &args) {
-        Ok(d) => d,
-        Err(_) => {
-            // Repo may have no commits yet: fallback to plain git diff
-            let mut fallback = vec!["diff"];
-            if let Some(fp) = file_path {
-                fallback.push("--");
-                fallback.push(fp);
-            }
-            run_git(worktree_path, &fallback).unwrap_or_default()
-        }
-    };
-    Ok(diff)
+    let diff = run_git(worktree_path, &args).unwrap_or_else(|_| {
+        // Without a commit there is no HEAD yet.
+        args[1] = EMPTY_TREE;
+        run_git(worktree_path, &args).unwrap_or_default()
+    });
+    match file_path {
+        Some(path) if diff.is_empty() => new_file_diff(worktree_path, path),
+        _ => Ok(diff),
+    }
+}
+
+/// `git diff` leaves out files that were never added, so they are compared with nothing.
+fn new_file_diff(worktree_path: &Path, rel_path: &str) -> Result<String> {
+    let size = std::fs::symlink_metadata(safe_join(worktree_path, rel_path)?).map(|m| m.len());
+    let tracked = || run_git(worktree_path, &["ls-files", "--error-unmatch", "--", rel_path]);
+    if size.map_or(true, |size| size > MAX_NEW_FILE_DIFF) || tracked().is_ok() {
+        return Ok(String::new());
+    }
+    // Exits with 1 because the two differ.
+    let output = Command::new("git")
+        .args(["diff", "--no-index", "--", "/dev/null", rel_path])
+        .current_dir(worktree_path)
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub fn stage_and_commit(
@@ -356,4 +381,31 @@ pub fn safe_join(root: &Path, rel_path: &str) -> Result<std::path::PathBuf> {
     }
     let joined = root.join(rel);
     Ok(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_files_have_a_diff_before_the_first_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        init_repo(repo).unwrap();
+        std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        for name in ["a b.txt", "staged.txt", "x.log"] {
+            std::fs::write(repo.join(name), "one\n").unwrap();
+        }
+        assert_eq!(list_files(repo).unwrap(), [".gitignore", "a b.txt", "staged.txt", "x.log"][..3]);
+        assert_eq!(unified_diff(repo, None).unwrap(), "");
+        assert!(unified_diff(repo, Some("a b.txt")).unwrap().ends_with("+one\n"));
+        assert!(unified_diff(repo, Some("missing")).unwrap().is_empty());
+        assert!(unified_diff(repo, Some("../a")).is_err());
+
+        stage_file(repo, "staged.txt").unwrap();
+        for path in [None, Some("staged.txt")] {
+            let diff = unified_diff(repo, path).unwrap();
+            assert!(diff.contains("+++ b/staged.txt") && diff.ends_with("+one\n"), "{diff}");
+        }
+    }
 }

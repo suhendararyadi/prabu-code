@@ -3,6 +3,7 @@ pub mod checkpoint;
 pub mod db;
 pub mod git;
 pub mod models;
+pub mod processes;
 pub mod storage;
 
 pub use db::DbHandle;

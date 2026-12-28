@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **API Keys Tab**: Settings shows for every key which engines can use it, whether they are installed, and starts a chat with one of them. Engines that only receive a key are named separately. An error about a missing key opens that key.
+- **Changes Outside the Project**: when an agent changes files in another folder, the chat now names the folder and the files, says that Undo does not cover them, and offers to open a Git repository as a project of its own. Deleted files and changes made in a terminal are not listed.
+- **What Is Running**: Settings has a Running page with every agent, terminal and server of the app, the chat it came from, its memory, how long it has been running and, from Android 12 on, its ports. Each can be stopped there, also servers that an agent left behind when its chat ended.
+
+### Changed
+- **Engines in One List**: installed engines come first, each on one line that opens for its keys, updates and terminal. Install progress is shown at the engine itself and goes on when Settings is closed. Claude Code brings the glibc and bash it needs.
+- **Opening the Same Folder Twice** goes to the project that already has it, instead of adding a second one.
+
+### Fixed
+- **New Keys in Open Chats**: OpenCode and other ACP engines kept the old key until the app was restarted. They now use a saved key from the next message and continue the same conversation.
+- **Models of a New Key**: the model list for new chats did not change after a key was saved or removed.
+- **Keys With Unusual Characters**: such a key could stop Settings and the start page from loading.
+- **Context From Another Session** listed every uncommitted file of the project, often a hundred of them, and left out what the session changed elsewhere. It now lists what that session changed, latest first and 40 at most.
+- **Changes Tab**: it said "No uncommitted changes yet" below a list of new files. New files now open to their contents, also before the first commit.
+- **Stop Left Commands Running**: stopping Claude Code, Codex or ZCode in a chat ended the agent, but not the command it was busy with. Both end now. Servers it started in the background go on.
+- **Preview Missed Servers**: it only knew those that printed their address in a terminal of the app. From Android 12 on it also finds the ones that agents started.
+
 ## [1.7.0] - 2026-12-28
 
 ### Added

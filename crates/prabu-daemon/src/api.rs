@@ -4,6 +4,8 @@ use crate::engine_options;
 use crate::orchestrator::{
     self, HandoffRequest, SpawnWorkerRequest,
 };
+use crate::outside;
+use crate::running;
 use crate::state::{terminal_secret_keys, AppState, WsBroadcast, KNOWN_SECRET_KEYS};
 use crate::undo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -23,7 +25,7 @@ use prabu_pty::PtyBroadcast;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
@@ -160,6 +162,8 @@ pub fn build_router(state: AppState) -> Router {
         // Approvals
         .route("/api/approvals", get(list_approvals))
         .route("/api/approvals/:id/resolve", post(resolve_approval))
+        .route("/api/running", get(list_running))
+        .route("/api/running/:pid/stop", post(stop_running))
         // PTY
         .route("/api/pty", get(list_ptys).post(spawn_pty))
         .route("/api/pty/:id", delete(kill_pty))
@@ -340,6 +344,15 @@ async fn create_project(
     if !root.exists() {
         if let Err(e) = std::fs::create_dir_all(&root) {
             return err_resp(StatusCode::BAD_REQUEST, format!("cannot create dir: {e}"));
+        }
+    }
+    let folder = outside::identity(&root);
+    let is_open = |p: &Project| outside::identity(Path::new(&p.root_path)) == folder;
+    let projects = state.db.list_projects().await.unwrap_or_default();
+    if let Some(project) = projects.into_iter().find(is_open) {
+        let worktrees = state.db.list_worktrees(Some(project.id.clone())).await.unwrap_or_default();
+        if let Some(worktree) = worktrees.into_iter().find(|w| w.is_main) {
+            return Json(json!({ "project": project, "worktree": worktree })).into_response();
         }
     }
     let mut is_git = git::is_git_repo(&root);
@@ -1126,7 +1139,8 @@ async fn list_preview_servers_handler(
         }
     }
     let own_ports = state.previews.ports().await;
-    let mut servers = crate::preview::discover_local_servers(daemon_port, &snaps);
+    let listening = tokio::task::spawn_blocking(running::servers).await.unwrap_or_default();
+    let mut servers = crate::preview::discover_local_servers(daemon_port, &listening, &snaps);
     servers.retain(|s| !own_ports.contains(&s.port));
     Json(servers).into_response()
 }
@@ -2305,6 +2319,41 @@ async fn kill_pty(
     }
 }
 
+async fn list_running(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match running::list(&state).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct StopBody {
+    started: u64,
+}
+
+async fn stop_running(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    AxumPath(pid): AxumPath<i32>,
+    Json(body): Json<StopBody>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
+        return r;
+    }
+    match running::stop(&state, pid, body.started).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::NOT_FOUND, e),
+    }
+}
+
 // ---- Native CLI Engines ----
 
 async fn get_claude_native_status(
@@ -2559,17 +2608,26 @@ async fn update_secrets(
     if let Err(r) = check_auth(&state, &headers, q.token.as_deref()) {
         return r;
     }
+    let mut changed = false;
     let mut guard = state.secrets.write().await;
     for (k, v) in body {
-        if KNOWN_SECRET_KEYS.contains(&k.as_str()) {
-            if v.trim().is_empty() {
-                guard.remove(&k);
-            } else {
-                guard.insert(k, v.trim().to_string());
-            }
+        let value = v.trim();
+        if !KNOWN_SECRET_KEYS.contains(&k.as_str())
+            || guard.get(&k).map_or("", String::as_str) == value
+        {
+            continue;
         }
+        if value.is_empty() {
+            guard.remove(&k);
+        } else {
+            guard.insert(k, value.to_string());
+        }
+        changed = true;
     }
     drop(guard);
+    if changed {
+        engine_options::keys_changed(&state).await;
+    }
     Json(state.secrets_status().await).into_response()
 }
 

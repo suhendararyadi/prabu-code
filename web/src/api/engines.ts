@@ -161,8 +161,6 @@ export const NATIVE_ENGINE_SPECS: NativeEngineSpec[] = [
   },
 ];
 
-export const FLAGSHIP_ENGINE_IDS = new Set(["claude", "opencode", "agy", "codex"]);
-
 export function engineSpecForKind(kind: AgentKind | undefined | null): NativeEngineSpec | undefined {
   if (!kind) return undefined;
   return NATIVE_ENGINE_SPECS.find((e) => e.kind === kind);
