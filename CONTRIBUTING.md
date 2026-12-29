@@ -32,7 +32,7 @@ Thank you for helping improve Prabu Code! All bug reports, documentation improve
 
 - **100% Native Android (Zero PRoot)**: Do not introduce PRoot or Linux VM emulation layers.
 - **No Bundled Proprietary Binaries**: Official third-party CLIs (`claude`, `opencode`, `agy`, `codex`) must be downloaded at runtime from official upstream sources with checksum verification.
-- **Vanilla CSS Only**: Style the web workbench in `web/src/styles.css` using CSS custom properties for both `dark` and `light` themes — do not add TailwindCSS. Text colours keep a contrast of 4.5:1 on every surface; `web/tests/contrast.ts` checks this.
+- **Vanilla CSS Only**: Style the web workbench in `web/src/styles.css` using CSS custom properties for both `dark` and `light` themes — do not add TailwindCSS. Text colours keep a contrast of 4.5:1 on every surface; sizes of text and corners come from the `--fs-*` and `--radius-*` scales. `web/tests/styles.ts` checks both.
 - **Pure Platform Android Java**: Keep `android/src/` free of AndroidX/Gradle dependencies so the Gradle-free `aapt2` + `javac --release 11` + `d8` pipeline stays fast and reproducible.
 - **Mobile-First Ergonomics**: Maintain comfortable touch targets (`>= 36–44px`), single-row headers, bottom sheets on `< 960px`, and support for `window.__prabuHandleBack()`.
 - **Never Commit Secrets or Artifacts**: Never commit `keys/`, `*.jks`, `*.apk`, `dist/`, `build/`, or API tokens.

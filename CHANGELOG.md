@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Security
 - **Signed Web Updates**: updates of the interface are now signed with the same key as the app, and the app refuses any that are not. Before, only a checksum from the same place was compared. An older interface can no longer be offered as a new one either.
 
+### Changed
+- **Calmer Look**: text now comes in 8 sizes instead of 23 and corners in 7 shapes instead of 18. The smallest text is a little larger.
+
 ## [1.9.2] - 2026-12-28
 
 ### Changed

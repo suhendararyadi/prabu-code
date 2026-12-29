@@ -1,4 +1,5 @@
 // Text must be readable on every surface of both themes: 4.5:1 (WCAG AA).
+// Sizes of text and corners come from the scales at the top of styles.css.
 import { readFileSync } from "fs";
 import { join } from "path";
 import { check, failures } from "./helpers";
@@ -31,4 +32,7 @@ for (const [theme, selector] of [["dark", ":root"], ["light", '[data-theme="ligh
     }
   }
 }
+const rules = css.slice(css.indexOf('[data-theme="light"]'));
+const raw = [...rules.matchAll(/(?:font-size|radius): [^;]*?([\d.]+)px[^;]*/g)].filter((m) => !["0", "2"].includes(m[1]));
+check("text and corners use the scales", raw.length === 0, raw.map((m) => m[0]).join(", "));
 process.exit(failures() ? 1 : 0);
