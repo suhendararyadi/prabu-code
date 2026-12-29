@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "bun tests/contrast.ts && bun tests/run.ts"
+    "test": "bun tests/styles.ts && bun tests/run.ts"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

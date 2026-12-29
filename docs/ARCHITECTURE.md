@@ -52,6 +52,7 @@ ContextBoard                             prabu-ctl (MCP 9 tools)
 
 ### Supervision and tests
 - **Supervision (`PrabuService.java`, `RestartPolicy.java`)**: The service starts the daemon again whenever it ends, with waits that grow from 1.5 seconds to five minutes. A run of a minute counts as healthy and starts over. From the fourth failure in a row the notification shows the exit code and the last line of output. Opening the app or tapping "Retry now" ends the wait. Until the daemon answers, `MainActivity` shows a waiting page.
+- **Web UI (`web/src/`)**: `App.tsx` puts the panes and dialogs together. Its state lives in `hooks/`: `useWorkspace` (projects, sessions, the open chat, live events), `usePanes` (what is open at which width), `useUpdates`, `usePackageJob`, `useTheme` and `useBackButton`.
 - **UI tests (`web/tests/`)**: `run.ts` gives each flow in `flows/` a daemon, project and home folder of its own, with a shell script in place of Claude Code. `page.tsx` mounts the real app in a simulated window (happy-dom) and the flow clicks through it. They run on the tablet itself too. Layout is not covered, because nothing is drawn.
 
 ### 3. Hybrid 2-Tier OTA System
