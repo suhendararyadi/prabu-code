@@ -275,6 +275,8 @@ pub struct AppState {
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
     pub max_workers: Arc<RwLock<usize>>,
     pub acp: prabu_agents::AcpManager,
+    /// Public key of the installed APK, which web updates must be signed with.
+    pub update_key: Option<String>,
     pub ota_last_check: Arc<RwLock<Option<crate::ota::OtaCheckResult>>>,
     pub ota_last_error: Arc<RwLock<Option<String>>>,
     pub ota_downloaded_apk: Arc<RwLock<Option<crate::ota::DownloadedApkInfo>>>,
@@ -322,6 +324,7 @@ impl AppState {
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),
             max_workers: Arc::new(RwLock::new(max_workers.max(1))),
             acp: prabu_agents::AcpManager::new(),
+            update_key: std::env::var("PRABU_UPDATE_KEY").ok().filter(|key| !key.is_empty()),
             ota_last_check: Arc::new(RwLock::new(None)),
             ota_last_error: Arc::new(RwLock::new(None)),
             ota_downloaded_apk: Arc::new(RwLock::new(None)),

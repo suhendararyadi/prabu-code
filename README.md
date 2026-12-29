@@ -97,6 +97,7 @@ bash scripts/build-apk.sh
 bash scripts/build-apk.sh --dev
 
 # Build full OTA release bundle (APK + web tar.gz + manifest.json)
+# Signing needs PRABU_KEY_ALIAS, PRABU_KEYSTORE_PASS and PRABU_KEY_PASS in the environment
 bash scripts/build-ota.sh --repo <owner/repo>
 
 # Build Web Hot-OTA bundle only (no APK rebuild)
@@ -118,7 +119,7 @@ To keep in-place upgrades working seamlessly for all users, configure these **4 
 - `PRABU_KEYSTORE_PASS` — keystore password
 - `PRABU_KEY_PASS` — key password
 
-> The release workflow refuses to build APK releases if `PRABU_KEYSTORE_BASE64` is missing, preventing accidental signature mismatches.
+> The release workflow refuses to build releases if `PRABU_KEYSTORE_BASE64` is missing. Web UI updates are signed with the same key, and installed apps refuse any other signature.
 
 To host OTA updates from a fork or custom server, enter `owner/repo` or any full `https://.../manifest.json` URL in **Settings → System → Updates**.
 
