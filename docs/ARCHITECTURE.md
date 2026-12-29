@@ -57,9 +57,10 @@ ContextBoard                             prabu-ctl (MCP 9 tools)
 ### 3. Hybrid 2-Tier OTA System
 - **Tier 1 — Web Hot-OTA (`prabu-web-vX.Y.Z.tar.gz`)**:
   - `prabu-daemon` serves the SPA from writable `files/web/`.
-  - On update, `ota.rs` streams the archive (32 MB cap), enforces exact SHA-256 verification, rejects path traversal (`..`, absolute paths), symlinks, hardlinks, and device nodes, stages into `files/web.staging`, writes `.ota_meta`, backs up the active bundle to `files/web.backup`, and swaps atomically.
+  - On update, `ota.rs` streams the archive (32 MB cap), checks the signature, enforces exact SHA-256 verification, rejects path traversal (`..`, absolute paths), symlinks, hardlinks, and device nodes, stages into `files/web.staging`, writes `.ota_meta`, backs up the active bundle to `files/web.backup`, and swaps atomically.
   - HTML responses include `Cache-Control: no-cache, no-store, must-revalidate` so WebView immediately renders the new bundle.
   - `RuntimeInstaller.java` preserves any Web Hot-OTA bundle whose `base_app_version` matches the installed APK and whose version is newer than `STAMP_VERSION`.
+  - The manifest carries an RSA signature over version, minimum app version and SHA-256, made by `scripts/SignUpdate.java` with the key of the APK. `PrabuService` reads the public key from the certificate of the installed APK and passes it on as `PRABU_UPDATE_KEY`, so that forks and dev builds take updates from their own maker only. The key is a repository secret: whoever can change workflows in the repository can sign.
 - **Tier 2 — In-App APK 1-Tap Updater (`PrabuCode-vX.Y.Z-arm64.apk`)**:
   - Downloads to `files/data/updates/` (160 MB cap) with strict SHA-256 verification before renaming from `.part`.
   - `ApkFileProvider` shares only canonical `.apk` files inside `files/data/updates/` read-only to Android's package installer.

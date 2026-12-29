@@ -2879,6 +2879,9 @@ async fn apply_ota_web(
             "This Web UI update requires updating the app APK first.",
         );
     }
+    if !check.web_update_available {
+        return err_resp(StatusCode::CONFLICT, "The Web UI is already up to date.");
+    }
     let pkg_id = std::str::from_utf8(&state.target_pkg)
         .unwrap_or("com.prb.cc")
         .to_string();
@@ -2888,6 +2891,7 @@ async fn apply_ota_web(
         &artifact,
         &state.web_dir,
         &pkg_id,
+        state.update_key.as_deref(),
         move |stage, percent, message| {
             state_emit.emit(WsBroadcast::OtaProgress {
                 target: "web".into(),

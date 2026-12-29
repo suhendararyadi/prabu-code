@@ -50,6 +50,9 @@ pub struct OtaWebArtifact {
     pub bundle_size: Option<u64>,
     #[serde(default)]
     pub min_app_version: Option<String>,
+    /// Made with the key of the APK over `signed_text`, in hex.
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -295,6 +298,31 @@ fn normalize_sha256(raw: &str) -> Result<String> {
     Ok(s)
 }
 
+/// Includes the version, so that an old bundle cannot be offered as a new one.
+fn signed_text(artifact: &OtaWebArtifact) -> String {
+    format!(
+        "prabu-web-update-v1\nversion={}\nmin_app_version={}\nsha256={}\n",
+        artifact.version,
+        artifact.min_app_version.as_deref().unwrap_or_default(),
+        artifact.bundle_sha256
+    )
+}
+
+/// `key` is the RSA key of the installed APK as `modulus:exponent` in hex.
+fn verify_signature(artifact: &OtaWebArtifact, key: Option<&str>) -> Result<()> {
+    let key = key.context("This build cannot check the signature of web updates. Update the app itself instead.")?;
+    let (n, e) = key.split_once(':').context("The update key of this app is malformed")?;
+    let number = |digits: &str| hex::decode(format!("{}{digits}", if digits.len() % 2 == 1 { "0" } else { "" }));
+    let key = ring::signature::RsaPublicKeyComponents { n: number(n)?, e: number(e)? };
+    let signature = artifact.signature.as_deref().context("This web update is not signed")?;
+    key.verify(
+        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+        signed_text(artifact).as_bytes(),
+        &hex::decode(signature.trim()).context("The signature of this web update is malformed")?,
+    )
+    .map_err(|_| anyhow!("This web update was not signed by the maker of this app"))
+}
+
 pub async fn check_for_updates(feed_input: &str, web_dir: &Path) -> Result<OtaCheckResult> {
     let resolved_feed_url = resolve_feed_url(feed_input)?;
     let client = http_client(15)?;
@@ -438,11 +466,13 @@ pub async fn apply_web_bundle<F>(
     artifact: &OtaWebArtifact,
     web_dir: &Path,
     pkg_id: &str,
+    update_key: Option<&str>,
     mut on_progress: F,
 ) -> Result<WebOtaMeta>
 where
     F: FnMut(&str, u8, String) + Send,
 {
+    verify_signature(artifact, update_key)?;
     let expected_sha = normalize_sha256(&artifact.bundle_sha256)?;
     let url = resolve_asset_url(manifest_url, &artifact.bundle_url)?;
 
@@ -680,6 +710,72 @@ mod tests {
         assert!(manifest.contains(&format!("android:versionCode=\"{CURRENT_VERSION_CODE}\"")));
         assert!(manifest.contains(&format!("android:versionName=\"{CURRENT_APP_VERSION}\"")));
         assert!(installer.contains(&format!("STAMP_VERSION = \"{CURRENT_APP_VERSION}\"")));
+    }
+
+    fn signed_update() -> (OtaWebArtifact, &'static str) {
+        let artifact = OtaWebArtifact {
+            version: "99.0.1".into(),
+            bundle_url: "web-update.tar.gz".into(),
+            bundle_sha256: hex::encode(Sha256::digest(include_bytes!("../tests/fixtures/web-update.bundle"))),
+            bundle_size: None,
+            min_app_version: Some("1.0.0".into()),
+            signature: Some(include_str!("../tests/fixtures/web-update.sig").into()),
+        };
+        (artifact, include_str!("../tests/fixtures/web-update.key").trim())
+    }
+
+    #[test]
+    fn only_updates_signed_by_the_maker_of_the_app_are_taken() {
+        let (good, key) = signed_update();
+        verify_signature(&good, Some(key)).unwrap();
+        assert!(verify_signature(&good, None).is_err());
+
+        let refused = |change: fn(&mut OtaWebArtifact)| {
+            let mut changed = good.clone();
+            change(&mut changed);
+            verify_signature(&changed, Some(key)).unwrap_err().to_string()
+        };
+        assert!(refused(|a| a.signature = None).contains("not signed"));
+        assert!(refused(|a| a.version = "99.0.2".into()).contains("not signed by the maker"));
+        assert!(refused(|a| a.min_app_version = None).contains("not signed by the maker"));
+        assert!(refused(|a| a.bundle_sha256 = "0".repeat(64)).contains("not signed by the maker"));
+        assert!(refused(|a| a.signature = Some("zz".into())).contains("malformed"));
+        let other_key = format!("{}1:10001", &key[..511]);
+        assert!(verify_signature(&good, Some(&other_key)).is_err());
+    }
+
+    /// The release script signs with Java, which the tablet does not have.
+    #[test]
+    fn signatures_of_the_release_script_are_accepted() {
+        let has = |program: &str| std::process::Command::new(program).arg("-help").output().is_ok();
+        if !(has("java") && has("keytool")) {
+            assert!(std::env::var_os("CI").is_none(), "CI needs Java for this test");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("test.jks");
+        let secret = uuid::Uuid::new_v4().to_string();
+        let run = |program: &str, args: &[&str]| {
+            let output = std::process::Command::new(program)
+                .args(args)
+                .env("PRABU_KEYSTORE", &store)
+                .env("PRABU_KEY_ALIAS", "test")
+                .env("PRABU_KEYSTORE_PASS", &secret)
+                .env("PRABU_KEY_PASS", &secret)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        run("keytool", &[
+            "-genkeypair", "-keystore", store.to_str().unwrap(), "-alias", "test", "-keyalg", "RSA", "-keysize", "4096",
+            "-storepass", &secret, "-keypass", &secret, "-dname", "CN=Test",
+        ]);
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/SignUpdate.java");
+        let key = run("java", &[script, "--public-key"]);
+        let (mut artifact, _) = signed_update();
+        artifact.signature = Some(run("java", &[script, "99.0.1", "1.0.0", &artifact.bundle_sha256]));
+        verify_signature(&artifact, Some(&key)).unwrap();
     }
 
     #[test]

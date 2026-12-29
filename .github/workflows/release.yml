@@ -49,11 +49,10 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      # Configure these 4 repository secrets so APK releases keep the same signature
+      # Configure these 4 repository secrets so APKs and web updates keep the same signature
       # for seamless in-place OTA updates:
       #   PRABU_KEYSTORE_BASE64, PRABU_KEY_ALIAS, PRABU_KEYSTORE_PASS, PRABU_KEY_PASS
       - name: Decode signing keystore
-        if: ${{ inputs.skip_apk != true }}
         env:
           PRABU_KEYSTORE_BASE64: ${{ secrets.PRABU_KEYSTORE_BASE64 }}
         run: |
@@ -66,7 +65,7 @@ jobs:
 
       - name: Build OTA artifacts
         env:
-          PRABU_REQUIRE_KEYSTORE: ${{ inputs.skip_apk != true && '1' || '0' }}
+          PRABU_REQUIRE_KEYSTORE: "1"
           PRABU_KEY_ALIAS: ${{ secrets.PRABU_KEY_ALIAS }}
           PRABU_KEYSTORE_PASS: ${{ secrets.PRABU_KEYSTORE_PASS }}
           PRABU_KEY_PASS: ${{ secrets.PRABU_KEY_PASS }}

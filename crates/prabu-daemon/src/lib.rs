@@ -1756,29 +1756,14 @@ else:
     async fn ota_check_web_hot_update_rollback_and_apk_download() {
         use axum::routing::get;
         use axum::{Json as AxJson, Router};
-        use flate2::write::GzEncoder;
-        use flate2::Compression;
         use sha2::{Digest, Sha256};
-        use tar::{Builder, Header};
 
         let tmp = tempfile::tempdir().unwrap();
         let web_dir = tmp.path().join("web");
         std::fs::create_dir_all(&web_dir).unwrap();
         std::fs::write(web_dir.join("index.html"), "<html>Prabu v1.2.1</html>").unwrap();
 
-        // Build valid web hot-OTA tar.gz bundle for v99.0.1
-        let new_html = b"<html>Prabu Web OTA v99.0.1</html>";
-        let mut tar_gz = Vec::new();
-        {
-            let enc = GzEncoder::new(&mut tar_gz, Compression::default());
-            let mut tb = Builder::new(enc);
-            let mut hdr = Header::new_gnu();
-            hdr.set_size(new_html.len() as u64);
-            hdr.set_mode(0o644);
-            hdr.set_cksum();
-            tb.append_data(&mut hdr, "index.html", &new_html[..]).unwrap();
-            tb.finish().unwrap();
-        }
+        let tar_gz = include_bytes!("../tests/fixtures/web-update.bundle").to_vec();
         let web_sha = hex::encode(Sha256::digest(&tar_gz));
 
         let fake_apk = b"PK\x03\x04fake-prabu-apk-v99.0.2".to_vec();
@@ -1797,7 +1782,8 @@ else:
                 "bundle_url": "prabu-web-v99.0.1.tar.gz",
                 "bundle_sha256": web_sha,
                 "bundle_size": tar_gz.len(),
-                "min_app_version": ota::CURRENT_APP_VERSION
+                "min_app_version": "1.0.0",
+                "signature": include_str!("../tests/fixtures/web-update.sig")
             },
             "app": {
                 "version": "99.0.2",
@@ -1808,14 +1794,19 @@ else:
             }
         });
 
-        let manifest_bad_sha = json!({
+        // The signature is fine here, but the server sends something else.
+        let manifest_swapped = json!({
             "schema_version": 1,
             "web": {
-                "version": "99.0.9",
-                "bundle_url": "prabu-web-v99.0.1.tar.gz",
-                "bundle_sha256": "0".repeat(64)
+                "version": "99.0.1",
+                "bundle_url": "PrabuCode-v99.0.2-arm64.apk",
+                "bundle_sha256": web_sha,
+                "min_app_version": "1.0.0",
+                "signature": include_str!("../tests/fixtures/web-update.sig")
             }
         });
+        let mut manifest_unsigned = manifest_good.clone();
+        manifest_unsigned["web"].as_object_mut().unwrap().remove("signature");
 
         let tar_gz_c = tar_gz.clone();
         let apk_c = fake_apk.clone();
@@ -1824,8 +1815,12 @@ else:
                 let m = manifest_good.clone();
                 async move { AxJson(m) }
             }))
-            .route("/manifest-bad.json", get(move || {
-                let m = manifest_bad_sha.clone();
+            .route("/manifest-swapped.json", get(move || {
+                let m = manifest_swapped.clone();
+                async move { AxJson(m) }
+            }))
+            .route("/manifest-unsigned.json", get(move || {
+                let m = manifest_unsigned.clone();
                 async move { AxJson(m) }
             }))
             .route("/prabu-web-v99.0.1.tar.gz", get(move || {
@@ -1846,7 +1841,7 @@ else:
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let daemon_url = format!("http://127.0.0.1:{port}");
-        let state = AppState::new(
+        let mut state = AppState::new(
             db,
             PtyManager::new(),
             auth,
@@ -1858,6 +1853,7 @@ else:
             None,
             3,
         );
+        state.update_key = Some(include_str!("../tests/fixtures/web-update.key").trim().into());
         let app = build_router(state.clone());
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -1964,21 +1960,26 @@ else:
         assert_eq!(dl["sha256"], apk_sha);
         assert!(tmp.path().join("data/updates/PrabuCode-v99.0.2-arm64.apk").is_file());
 
-        // 6. Verify SHA-256 mismatch is rejected
-        let _ = http
-            .post(format!("{daemon_url}/api/ota/check"))
-            .bearer_auth(&tok)
-            .json(&json!({ "feed_url": format!("{mock_base}/manifest-bad.json") }))
-            .send()
-            .await
-            .unwrap();
-        let bad_resp = http
-            .post(format!("{daemon_url}/api/ota/apply-web"))
-            .bearer_auth(&tok)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(bad_resp.status(), 502);
+        // 6. Anything but the signed bundle is refused, and the installed one stays
+        for (manifest, reason) in [("manifest-swapped", "checksum mismatch"), ("manifest-unsigned", "not signed")] {
+            http.post(format!("{daemon_url}/api/ota/check"))
+                .bearer_auth(&tok)
+                .json(&json!({ "feed_url": format!("{mock_base}/{manifest}.json") }))
+                .send()
+                .await
+                .unwrap();
+            let refused = http
+                .post(format!("{daemon_url}/api/ota/apply-web"))
+                .bearer_auth(&tok)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), 502);
+            let message = refused.text().await.unwrap();
+            assert!(message.contains(reason), "{message}");
+            let page = http.get(format!("{daemon_url}/")).send().await.unwrap().text().await.unwrap();
+            assert!(page.contains("Prabu v1.2.1"));
+        }
 
         server.abort();
         mock_srv.abort();

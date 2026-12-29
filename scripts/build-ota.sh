@@ -73,11 +73,18 @@ else
   URL_PREFIX=""
 fi
 
-MANIFEST_PATH="$ROOT/dist/manifest.json"
-python3 - "$VERSION" "$VERSION_CODE" "$NOTES" "$URL_PREFIX" "$WEB_ARCHIVE" "$WEB_ARCHIVE_PATH" "$APK_NAME" "$APK_PATH" "$SKIP_APK" "$MANIFEST_PATH" <<'PY'
-import datetime, hashlib, json, pathlib, sys
+# Web updates are signed with the key of the APK. Installed apps refuse unsigned ones.
+export PRABU_KEYSTORE="${PRABU_KEYSTORE:-$ROOT/keys/prabu-dev.jks}"
+if [[ ! -f "$PRABU_KEYSTORE" ]]; then
+  echo "ERROR: No signing keystore at $PRABU_KEYSTORE, so the web update cannot be signed." >&2
+  exit 1
+fi
 
-version, ver_code, notes, url_prefix, web_name, web_path, apk_name, apk_path, skip_apk, out_path = sys.argv[1:]
+MANIFEST_PATH="$ROOT/dist/manifest.json"
+python3 - "$VERSION" "$VERSION_CODE" "$NOTES" "$URL_PREFIX" "$WEB_ARCHIVE" "$WEB_ARCHIVE_PATH" "$APK_NAME" "$APK_PATH" "$SKIP_APK" "$MANIFEST_PATH" "$ROOT/scripts/SignUpdate.java" <<'PY'
+import datetime, hashlib, json, pathlib, subprocess, sys
+
+version, ver_code, notes, url_prefix, web_name, web_path, apk_name, apk_path, skip_apk, out_path, signer = sys.argv[1:]
 
 def sha256_and_size(p: pathlib.Path):
     h = hashlib.sha256()
@@ -89,6 +96,10 @@ def sha256_and_size(p: pathlib.Path):
     return h.hexdigest(), size
 
 web_sha, web_size = sha256_and_size(pathlib.Path(web_path))
+min_app_version = version if skip_apk == "0" else "1.2.0"
+signature = subprocess.run(
+    ["java", signer, version, min_app_version, web_sha], check=True, stdout=subprocess.PIPE, text=True
+).stdout.strip()
 
 manifest = {
     "schema_version": 1,
@@ -99,7 +110,8 @@ manifest = {
         "bundle_url": f"{url_prefix}{web_name}",
         "bundle_sha256": web_sha,
         "bundle_size": web_size,
-        "min_app_version": version if skip_apk == "0" else "1.2.0",
+        "min_app_version": min_app_version,
+        "signature": signature,
     },
 }
 

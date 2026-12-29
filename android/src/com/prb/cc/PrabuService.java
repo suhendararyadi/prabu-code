@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.net.ConnectivityManager;
 import android.os.Build;
@@ -21,6 +23,7 @@ import android.util.Log;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
@@ -31,6 +34,8 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.security.cert.CertificateFactory;
+import java.security.interfaces.RSAPublicKey;
 import java.util.Map;
 
 /**
@@ -373,6 +378,7 @@ public class PrabuService extends Service {
         }
         env.put("PRABU_PKG_ID", getPackageName());
         env.put("PRABU_ANDROID_IPC", "1");
+        env.put("PRABU_UPDATE_KEY", updateKey());
         for (Map.Entry<String, String> s : vault.loadAll().entrySet()) {
             if (s.getValue() != null && !s.getValue().isEmpty()) {
                 env.put(s.getKey(), s.getValue());
@@ -402,6 +408,20 @@ public class PrabuService extends Service {
         String reason = "Exit code " + code;
         if (lastLine.isEmpty()) return reason;
         return reason + ": " + (lastLine.length() > 300 ? lastLine.substring(0, 300) + "…" : lastLine);
+    }
+
+    /** The key this APK is signed with, which web updates must be signed with too. Empty when it is not RSA. */
+    private String updateKey() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            byte[] certificate = info.signingInfo.getApkContentsSigners()[0].toByteArray();
+            RSAPublicKey key = (RSAPublicKey) CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(certificate)).getPublicKey();
+            return key.getModulus().toString(16) + ":" + key.getPublicExponent().toString(16);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not read the signing key of the app", e);
+            return "";
+        }
     }
 
     private void resolveApprovalHttp(String token, String approvalId, boolean approved) {
